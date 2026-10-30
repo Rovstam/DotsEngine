@@ -12,9 +12,7 @@ Welcome to **DotsEngine**, a client-side, zero-dependency Web Audio API visualiz
 
 2. **Data-Driven Peak Allocation:** The engine dynamically analyzes audio tracks prior to playback to locate dominant spectral energy peaks ($f_c$) and automatically configures filter channels around those peaks.
 
-3. **AI Color Intelligence:** Integrated with Google Gemini via structured JSON schema outputs to automatically curate color palettes tailored to the track's band layout.
-
-4. **Zero-Build Single-File Portability:** All application logic (HTML5 Structure, Tailwind CSS styling, Web Audio API graph, Canvas 2D render loop, and Gemini API connectors) resides inside a single standalone executable `.html` file. No build step is required. External runtime dependencies are limited to CDN assets (Tailwind CSS, Inter font) and the Gemini API.
+3. **Zero-Build Single-File Portability:** All application logic (HTML5 Structure, Tailwind CSS styling, Web Audio API graph, and Canvas 2D render loop) resides inside a single standalone executable `.html` file. No build step is required. External runtime dependencies are limited to CDN assets (Tailwind CSS, Inter font).
 
 ## 2. Audio Pipeline & Technical Architecture
 
@@ -95,7 +93,6 @@ Before or during playback, DotsEngine executes a short broad spectrum scan using
 | **Frameworks** | Tailwind CSS (CDN), Inter Font | CDN-loaded styling and typography; no build step | 
 | **Audio API** | Web Audio API (`AudioContext`, `BiquadFilterNode`) | Native high-performance audio processing | 
 | **Render Engine** | HTML5 Canvas 2D Context (WebGL only for 3D modes) | High-frame-rate oscilloscope line renderer | 
-| **AI Model** | Gemini API | Generates structured JSON color palettes | 
 | `TARGET_NUM_BANDS` | `5` | Default number of frequency isolation bands |
 | `MIN_BANDS` | `2` | Lower bound for band count |
 | `MAX_BANDS` | `10` | Upper bound for band count | 
@@ -103,40 +100,7 @@ Before or during playback, DotsEngine executes a short broad spectrum scan using
 | `FFT_SIZE` | `256` | FFT size for per-band isolator analysers | 
 | `MAIN_ANALYSER_FFT_SIZE` | `512` | Broad spectrum FFT size for overall track scan | 
 
-## 5. Gemini API Data Model & Schema
-
-DotsEngine communicates with the Gemini API to request palettes matching the band count.
-
-### Request Configuration
-
-* **Model:** Gemini API (JSON output mode, see schema below)
-
-* **MIME Type:** `application/json`
-
-* **JSON Schema Enforcement** (generated at runtime, where $N$ is the current band count clamped to `MIN_BANDS`–`MAX_BANDS`):
-
-```
-{
-  "type": "ARRAY",
-  "items": { "type": "STRING" },
-  "minItems": N,
-  "maxItems": N
-}
-
-```
-
-### Prompt Template
-
-```
-Generate a JSON array of exactly {N} distinct hex color codes suitable for a vibrant music visualization. Ensure each string is a valid hex color code starting with '#'.
-
-```
-
-### Response Validation
-
-Each returned string must match `/^#[0-9A-Fa-f]{6}$/`, and the array length must equal $N$. If either check fails, discard the response and use `bandColorsGlobal` (Rule 5). Do not rely on the schema alone.
-
-## 6. Development Directives & Rules for Agents
+## 5. Development Directives & Rules for Agents
 
 When generating, modifying, or refactoring code within DotsEngine, agents **must** comply with the following instructions:
 
@@ -146,11 +110,7 @@ When generating, modifying, or refactoring code within DotsEngine, agents **must
 
 3. **Browser Audio Policy Handling:** `AudioContext` instances start in a `'suspended'` state in modern browsers. Always attach `audioContext.resume()` handlers to direct user input events (`click`, `play`).
 
-4. **Non-Blocking API Calls:** Gemini API requests must execute asynchronously (`async/await`) without blocking the main canvas rendering thread or audio playback.
-
-5. **Graceful Fallbacks:** If the Gemini API call fails, times out, or lacks an API key, fallback immediately to default color palettes (`bandColorsGlobal`) without disrupting playback.
-
-## 7. Master Roadmap & Backlog for Autonomous Agents
+## 6. Master Roadmap & Backlog for Autonomous Agents
 
 Agents taking on feature developments should select from these prioritized modules:
 
@@ -200,10 +160,6 @@ Agents taking on feature developments should select from these prioritized modul
 
 ### Phase 3: Advanced AI Capabilities
 
-* \[ \] **Task 3.1: Audio Genre & Mood Classification via Gemini**
-
-  * *Objective:* Send spectral telemetry (peak distribution, centroid) to Gemini to detect song genre and adapt canvas background shaders (e.g., Cyberpunk, Lo-Fi Neon, Pastel).
-
 * \[ \] **Task 3.2: AI-Generated Canvas Shader Effects**
 
   * *Objective:* Request canvas overlay blend modes and glow intensities tailored to audio characteristics.
@@ -218,7 +174,7 @@ Agents taking on feature developments should select from these prioritized modul
 
   * *Objective:* Capture the canvas with `canvas.captureStream()` and record with `MediaRecorder` to WebM. Recorded audio must come from a `MediaStreamAudioDestinationNode` tapped from the graph, not from the speaker output.
 
-## 8. Quickstart for Autonomous Agents
+## 7. Quickstart for Autonomous Agents
 
 To start working on DotsEngine:
 
@@ -226,6 +182,6 @@ To start working on DotsEngine:
 
 2. Review the audio node graph setup inside `initAudioContext()` and `setupBandFiltersAndAnalysers()`.
 
-3. Check the `draw()` loop for canvas rendering and `generateAiColorPalette()` for AI interaction.
+3. Check the `draw()` loop for canvas rendering.
 
-4. Pick a task from **Section 7: Master Roadmap** and implement changes while keeping the code completely contained within the single `.html` structure.
+4. Pick a task from **Section 6: Master Roadmap** and implement changes while keeping the code completely contained within the single `.html` structure.
