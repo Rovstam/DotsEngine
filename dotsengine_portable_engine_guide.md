@@ -195,6 +195,8 @@ When generating, modifying, or refactoring code within DotsEngine, agents **must
 
 2. **LaTeX Mathematical Formats:** All mathematical formulas in documentation or explanations must use LaTeX notation ($f_c$, $Q$, $\text{FFT\_SIZE}$).
 
+> **Clarification for agents (owner preference):** LaTeX is a plain-text markup for math. Wrapping a formula in dollar signs and backslashes tells a renderer to typeset it as an equation. Keep LaTeX inside this file, where it is rendered and read by code-writing agents. Replies to the owner in chat must use plain text with no LaTeX, no dollar signs, and no Unicode math symbols, for example Q_min = 1 or 2^32. Copying rendered math into chat produces garbled text, so do not paste LaTeX source into chat.
+
 3. **Browser Audio Policy Handling:** `AudioContext` instances start in a `'suspended'` state in modern browsers. Always attach `audioContext.resume()` handlers to direct user input events (`click`, `play`).
 
 ### Addition: Further Directives
@@ -433,7 +435,7 @@ $$
 
 With `FILTER_ORDER = 4`, cascade two identical biquads (output of the first feeds the second).
 
-> **Revision note 10.1: Order-4 consequences.** At `FILTER_ORDER = 4`, the band response is the square of the single-biquad magnitude response. For two identical stages at $Q = 1$, the effective $Q$ of the cascade is about $1.55$, so the combined band is narrower than one biquad. Expected leakage at the default layout (Revision note 14.1) is about $-23\text{ dB}$ adjacent and $-48\text{ dB}$ two bands away. Consequences: (1) the Web Audio reference graph must also use two `BiquadFilterNode`s in series, or the parity test compares different filters; (2) on retune, both stages take the same new coefficients at the same time, so the cascade never mixes old and new values (Section 10.2).
+> **Revision note 10.1: Order-4 consequences.** At `FILTER_ORDER = 4`, the band response is the square of the single-biquad magnitude response. For two identical stages at $Q = 1$, the effective $Q$ of the cascade is about $1.55$, so the combined band is narrower than one biquad. Expected leakage at the default layout (worst pair, Revision note 14.1) is about $-22\text{ dB}$ adjacent and $-47\text{ dB}$ two bands away. Consequences: (1) the Web Audio reference graph must also use two `BiquadFilterNode`s in series, or the parity test compares different filters; (2) on retune, both stages take the same new coefficients at the same time, so the cascade never mixes old and new values (Section 10.2).
 
 **10.2 Retuning.** When a band's $f_c$ or $Q$ changes, move the coefficients toward the new values over `FILTER_RAMP_SECONDS` (linear interpolation of $b_0$, $a_1$, $a_2$ per block), keeping the filter state $z_1, z_2$. Never reset state mid-stream.
 
@@ -538,12 +540,12 @@ $$
 
 Required: $L_{i \to i\pm1} \ge \text{LEAKAGE\_ADJ\_DB}$ and $L_{i \to i\pm2} \ge \text{LEAKAGE\_FAR\_DB}$. Report all values. Measure at the default `FILTER_ORDER = 4` and also report the `FILTER_ORDER = 2` values, so the effect of the order is visible. Do not hide failures.
 
-> **Revision note 14.1: Expected results at default settings.** Computed from the Section 10.1 response with the default band layout ($60, 250, 1000, 4000, 12000\text{ Hz}$), $\beta = 0.5$, and the $Q_{\min} = 1$ clamp (the raw $Q$ for the 250 Hz band is about $0.67$, so the clamp applies):
+> **Revision note 14.1: Expected results at default settings.** Computed with the digital biquad response at 48 kHz (Section 10.1), default bands ($60, 250, 1000, 4000, 12000\text{ Hz}$), $\beta = 0.5$. Every default band is clamped to $Q = 1$ by $Q_{\min}$. The table gives the worst case over all band pairs, not one pair:
 >
 > | Pair | `FILTER_ORDER = 2` | `FILTER_ORDER = 4` | Target |
 > | ----- | ----- | ----- | ----- |
-> | 250 Hz sine into the 1 kHz band (adjacent) | $-11.8\text{ dB}$ (fails) | $-23.6\text{ dB}$ | $12\text{ dB}$ |
-> | 250 Hz sine into the 4 kHz band (two away) | $-24.1\text{ dB}$ (borderline) | $-48.2\text{ dB}$ | $24\text{ dB}$ |
+> | Worst adjacent pair (sine at 4 kHz, measured in the 12 kHz band) | $-11.1\text{ dB}$ (fails) | $-22.3\text{ dB}$ | $12\text{ dB}$ |
+> | Worst two-away pair (sine at 1 kHz, measured in the 12 kHz band) | $-23.7\text{ dB}$ (fails) | $-47.3\text{ dB}$ | $24\text{ dB}$ |
 >
 > Order 4 is therefore the default. A port or test that gets order 2 results far from these numbers should check its filter coefficients first (Section 10.1).
 
@@ -557,11 +559,11 @@ Required: $L_{i \to i\pm1} \ge \text{LEAKAGE\_ADJ\_DB}$ and $L_{i \to i\pm2} \ge
 | S4 | Hat train: seeded noise times $0.5\,e^{-t/0.02}$, first-difference filtered ($y[n] = x[n] - x[n-1]$), repeated every $0.25\text{ s}$ | $4\text{ s}$ |
 | S5 | S3 + S4 + a $1000\text{ Hz}$ sine at amplitude $0.1$ | $4\text{ s}$ |
 
-Seeded noise: xorshift32 with seed $12345$ (`x ^= x << 13; x ^= x >>> 17; x ^= x << 5`, as unsigned 32-bit; in JavaScript, apply `>>> 0` after each step). Advance the state once before each sample. Each sample is $2x/2^{32} - 1$, where $x$ is the new unsigned state, giving a value in $[-1, 1)$. The first sample uses the first advanced state.
+Seeded noise: xorshift32 with seed $12345$ (`x ^= x << 13; x ^= x >>> 17; x ^= x << 5`, as unsigned 32-bit; in JavaScript, apply `>>> 0` after each step). Advance the state once before each sample. Each sample is $2x/2^{32} - 1$, where $x$ is the new unsigned state, giving a value in $[-1, 1)$. The first sample uses the first advanced state. Each signal S1 to S5 starts from seed $12345$. Within a signal the state advances once per output sample across the whole duration, including samples between bursts, and is never reseeded at a burst. The first-difference filter in S4 uses $x[-1] = 0$.
 
 **Parity test (Task P.2).** Run S1 to S5 through the Web Audio reference graph and through the core with identical band settings. Per band, the steady-state `rms` must agree within $\pm 1\text{ dB}$ (S1, S2) and the onset times within $\pm 1$ Frame (S3 to S5). Report any larger differences.
 
-> **Revision note 14.2: Defining the reference rms.** The reference graph's band `rms` must use the same method as the core, or the ±1 dB test is meaningless. Apply the envelope follower of Section 10.3 to each band analyser's time-domain output, using an analyser large enough to cover the envelope window (for example $\text{FFT\_SIZE} = 4096$, about $85\text{ ms}$ at $48\text{ kHz}$). A 256-sample window (Revision note 2.2) is too short for bands below about $400\text{ Hz}$. With `FILTER_ORDER = 4`, the reference graph uses two identical `BiquadFilterNode`s in series. Onsets in S3 to S5 use the detector of Section 10.4 on the reference `rms`.
+> **Revision note 14.2: Defining the reference rms.** The reference graph's band `rms` must use the same method as the core, or the $\pm 1\text{ dB}$ test is meaningless. Measure each reference band output with a small AudioWorklet meter placed after the band's last `BiquadFilterNode`. The meter runs the Section 10.3 follower once per sample, so every sample is counted once. Analyser reads are not used for `rms`, because they are overlapping windows and cannot feed a recursive follower. This is the builder's assumption: it is the simplest option that gives sample-exact parity, and the filter bank is still the only part under test. With `FILTER_ORDER = 4`, the reference graph uses two identical `BiquadFilterNode`s in series. Onsets in S3 to S5 use the detector of Section 10.4 on the reference `rms`.
 
 **Conformance tolerances for ports.** Against the exported data (Task P.5): `fc` and `q` exact to $10^{-6}$; `rms` within $\pm 0.5\text{ dB}$ where $\text{rms} > 0.001$; `onset` within $\pm 1$ Frame; `level` derived from `rms`.
 
