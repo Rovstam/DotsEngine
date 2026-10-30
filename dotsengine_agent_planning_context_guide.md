@@ -12,9 +12,9 @@ Welcome to **DotsEngine**, a client-side, zero-dependency Web Audio API visualiz
 
 2. **Data-Driven Peak Allocation:** The engine dynamically analyzes audio tracks prior to playback to locate dominant spectral energy peaks ($f_c$) and automatically configures filter channels around those peaks.
 
-3. **AI Color Intelligence:** Integrated with Google Gemini 2.0 Flash (`gemini-2.0-flash`) via structured JSON schema outputs to automatically curate color palettes tailored to the track's band layout.
+3. **AI Color Intelligence:** Integrated with Google Gemini via structured JSON schema outputs to automatically curate color palettes tailored to the track's band layout.
 
-4. **Zero-Build Single-File Portability:** All application logic (HTML5 Structure, Tailwind CSS styling, Web Audio API graph, Canvas 2D render loop, and Gemini API connectors) resides inside a single standalone executable `.html` file.
+4. **Zero-Build Single-File Portability:** All application logic (HTML5 Structure, Tailwind CSS styling, Web Audio API graph, Canvas 2D render loop, and Gemini API connectors) resides inside a single standalone executable `.html` file. No build step is required. External runtime dependencies are limited to CDN assets (Tailwind CSS, Inter font) and the Gemini API.
 
 ## 2. Audio Pipeline & Technical Architecture
 
@@ -46,7 +46,7 @@ The core of DotsEngine is a parallel audio routing network designed using the br
 
    * Audio is routed in parallel into $N$ `BiquadFilterNode` instances (`type = 'bandpass'`).
 
-   * Each filter is tuned to a center frequency $f_c$ with Quality Factor $Q$:
+   * Each filter is tuned to a center frequency $f_c$ with Quality Factor $Q$, where $\Delta f$ is the filter's -3 dB bandwidth in Hz:
      
 
      $$
@@ -56,6 +56,10 @@ The core of DotsEngine is a parallel audio routing network designed using the br
    * Output from each filter routes **only** to its dedicated per-band `AnalyserNode` ($FFT\_SIZE = 256$).
 
    * **Crucial:** Per-band analysers are **never** connected to `audioContext.destination`, avoiding phase cancellation or filter artifacts in speaker output.
+
+   * **Verification:** Some browsers may not pull data through analysers that have no path to `destination`. Test in Chrome, Firefox, and Safari. If a band analyser stays silent, route it through a zero-gain `GainNode` into `destination`. This keeps it active without audible output.
+
+   * **CORS:** Remote audio sources must send CORS headers. Otherwise `createMediaElementSource` outputs silence.
 
 ## 3. Dynamic Spectral Peak Detection
 
@@ -88,11 +92,13 @@ Before or during playback, DotsEngine executes a short broad spectrum scan using
 
 | Parameter | Value | Description | 
 | ----- | ----- | ----- | 
-| **Frameworks** | Tailwind CSS (CDN), Inter Font | Zero-install styling and typography | 
+| **Frameworks** | Tailwind CSS (CDN), Inter Font | CDN-loaded styling and typography; no build step | 
 | **Audio API** | Web Audio API (`AudioContext`, `BiquadFilterNode`) | Native high-performance audio processing | 
-| **Render Engine** | HTML5 Canvas 2D Context | High-frame-rate oscilloscope line renderer | 
-| **AI Model** | `gemini-2.0-flash` | Generates structured JSON color palettes | 
-| `TARGET_NUM_BANDS` | `5` | Default number of frequency isolation bands | 
+| **Render Engine** | HTML5 Canvas 2D Context (WebGL only for 3D modes) | High-frame-rate oscilloscope line renderer | 
+| **AI Model** | Gemini API | Generates structured JSON color palettes | 
+| `TARGET_NUM_BANDS` | `5` | Default number of frequency isolation bands |
+| `MIN_BANDS` | `2` | Lower bound for band count |
+| `MAX_BANDS` | `10` | Upper bound for band count | 
 | `ANALYSIS_DURATION_MS` | `3000` | Audio sampling window for peak discovery | 
 | `FFT_SIZE` | `256` | FFT size for per-band isolator analysers | 
 | `MAIN_ANALYSER_FFT_SIZE` | `512` | Broad spectrum FFT size for overall track scan | 
@@ -103,18 +109,18 @@ DotsEngine communicates with the Gemini API to request palettes matching the ban
 
 ### Request Configuration
 
-* **Model:** `gemini-2.0-flash`
+* **Model:** Gemini API (JSON output mode, see schema below)
 
 * **MIME Type:** `application/json`
 
-* **JSON Schema Enforcement:**
+* **JSON Schema Enforcement** (generated at runtime, where $N$ is the current band count clamped to `MIN_BANDS`–`MAX_BANDS`):
 
 ```
 {
   "type": "ARRAY",
   "items": { "type": "STRING" },
-  "minItems": 5,
-  "maxItems": 5
+  "minItems": N,
+  "maxItems": N
 }
 
 ```
@@ -125,6 +131,10 @@ DotsEngine communicates with the Gemini API to request palettes matching the ban
 Generate a JSON array of exactly {N} distinct hex color codes suitable for a vibrant music visualization. Ensure each string is a valid hex color code starting with '#'.
 
 ```
+
+### Response Validation
+
+Each returned string must match `/^#[0-9A-Fa-f]{6}$/`, and the array length must equal $N$. If either check fails, discard the response and use `bandColorsGlobal` (Rule 5). Do not rely on the schema alone.
 
 ## 6. Development Directives & Rules for Agents
 
@@ -148,16 +158,18 @@ Agents taking on feature developments should select from these prioritized modul
 
 * \[ \] **Task 1.1: Automatic Dynamic** $Q$ **Bandwidth Tuning**
 
-  * *Objective:* Compute filter quality factor $Q$ dynamically based on adjacent peak spacing:
+  * *Objective:* Compute filter quality factor $Q$ dynamically from adjacent peak spacing. Spacing $s_i$ sets the target bandwidth $\Delta f_i$, scaled by an overlap factor $\beta$ (default $0.5$, tunable):
     
 
     $$
-    \Delta f = f_{c, i+1} - f_{c, i}, \quad Q_i = \frac{f_{c,i}}{\Delta f}
+    s_i = f_{c, i+1} - f_{c, i}, \quad \Delta f_i = \beta \cdot s_i, \quad Q_i = \frac{f_{c,i}}{\Delta f_i}
     $$
 
 * \[ \] **Task 1.2: Real-Time Microphone Input Stream**
 
   * *Objective:* Add toggle for `navigator.mediaDevices.getUserMedia({ audio: true })` to process live microphone inputs through the bandpass filter graph.
+
+  * *Routing:* Mic input must not reach `audioContext.destination` by default, to prevent feedback. Mic mode either bypasses the monitor path or requires headphones.
 
 * \[ \] **Task 1.3: Dynamic Band Count Slider**
 
@@ -175,11 +187,11 @@ Agents taking on feature developments should select from these prioritized modul
 
     3. *Dot-Matrix Particle Burst* (Particles emitted when channel energy exceeds threshold)
 
-    4. *3D Waveform Mesh*
+    4. *3D Waveform Mesh* (WebGL; separate render path from the Canvas 2D modes)
 
 * \[ \] **Task 2.2: Transient Smoothing (LERP Interpolation)**
 
-  * *Objective:* Apply linear interpolation between frames to smoothen visual jumps on sudden transients:
+  * *Objective:* Apply frame-rate-independent linear interpolation to smooth sudden transients, with $\alpha = 1 - e^{-\Delta t / \tau}$, frame time $\Delta t$, and time constant $\tau = 50\text{ ms}$ (default):
     
 
     $$
@@ -204,7 +216,7 @@ Agents taking on feature developments should select from these prioritized modul
 
 * \[ \] **Task 4.2: Canvas Video Recorder**
 
-  * *Objective:* Implement `MediaStreamRecordingAPI` to record visualizer outputs directly to WebM format.
+  * *Objective:* Capture the canvas with `canvas.captureStream()` and record with `MediaRecorder` to WebM. Recorded audio must come from a `MediaStreamAudioDestinationNode` tapped from the graph, not from the speaker output.
 
 ## 8. Quickstart for Autonomous Agents
 
