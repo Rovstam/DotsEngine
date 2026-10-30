@@ -15,6 +15,8 @@ Welcome to **DotsEngine**, a client-side, zero-dependency Web Audio API visualiz
 > **Precedence when text conflicts:** Directives (Section 5, including added ones) > Sections 8 to 12 (engine architecture) > Revision notes and Additions > original body text. Revision notes are corrections and override the older text they refer to.
 >
 > **Revision policy:** Blocks labelled **Revision note** or **Addition** were added on top of the owner's original text. Nothing from the original was removed. Any removal requires the owner's explicit authorization each time (Directive 5).
+>
+> **Revision note 0.1: Opening paragraph.** The first paragraph of this file describes the original browser-only scope ("client-side, zero-dependency Web Audio API visualization engine"). This Section 0 defines the current product goal and takes precedence. Proposed replacement wording, pending owner approval: "DotsEngine is an isolated multi-band audio visualizer engine. Its first version is a browser app. The product is a portable analysis core with host adapters (Section 0)."
 
 ## 1. Project Identity & Core Vision
 
@@ -174,9 +176,10 @@ All constants live in one constants block (Directive 9). Values are defaults and
 | `REALLOC_HYSTERESIS_OCT` | `1/6` | Minimum center change that triggers a retune |
 | `FILTER_RAMP_SECONDS` | `0.05` | Retune smoothing time |
 | `Q_MIN` / `Q_MAX` | `1` / `15` | Clamp range for filter $Q$ |
-| `FILTER_ORDER` | `2` | `2` = one biquad per band, `4` = two cascaded biquads (steeper skirts) |
+| `FILTER_ORDER` | `4` | `4` = two cascaded biquads per band (default, needed for the leakage targets, Revision note 14.1). `2` = one biquad per band (cheaper, fails the adjacent target at default settings) |
 | `ENV_TAU_MIN_MS` / `ENV_TAU_PERIODS` | `10` / `4` | Envelope time constant: $\tau_{\text{env}} = \max(\text{ENV\_TAU\_MIN\_MS},\ \text{ENV\_TAU\_PERIODS}/f_c)$ |
 | `DB_RANGE` | `50` | Level mapping range in dB (Section 9) |
+| `RMS_EPS` | `1e-9` | Floor applied to `rms` before the logarithm, so silence maps to level 0 instead of an undefined value |
 | `ONSET_RATIO` / `ONSET_SLOW_TAU_MS` / `ONSET_REFRACTORY_MS` | `1.5` / `200` / `80` | Onset detection parameters |
 | `ATTACK_MS` / `RELEASE_MS` | `5` / `120` | Default mapping-layer smoothing (Section 11) |
 | `NORM_FLOOR` | `0.02` | Below this normalized level a band is treated as silent (no auto-gain) |
@@ -323,6 +326,8 @@ Phase P turns the baseline into an engine. Do Tasks P.1 to P.3 **before** Phase 
 > **Revision note 2.1: Where smoothing lives.** Task 2.2 smoothing belongs in the **mapping layer** (Section 11) so that every host gets it, and it is applied only to values used for display, never to the core's raw output or to test data.
 >
 > **Revision note 2.2: Renderers are adapters.** Every render mode in Task 2.1 consumes Frames only. The WebGL mode must fall back to a Canvas 2D mode if WebGL is unavailable.
+>
+> **Revision note 2.4: Smoothing is applied once.** Section 11 (attack/release) is the only smoothing stage in the mapping layer. Task 2.2 is met by setting Section 11's parameters, not by adding a second LERP. Do not chain both, because the lag would stack.
 
 ### Phase 3: Advanced AI Capabilities
 
@@ -395,7 +400,7 @@ The core emits one Frame every $1/\text{FRAME\_RATE\_HZ}$ seconds of **audio tim
       "fc": 60.0,                // center frequency, Hz
       "q": 1.0,                  // quality factor
       "rms": 0.083,              // band RMS, linear amplitude (envelope follower output)
-      "level": 0.74,             // 0..1, from rms: clamp((20*log10(rms) + DB_RANGE) / DB_RANGE, 0, 1)
+      "level": 0.57,             // 0..1, from rms: clamp((20*log10(max(rms, RMS_EPS)) + DB_RANGE) / DB_RANGE, 0, 1)
       "onset": 0,                // 1 on the Frame where an onset is detected, else 0
       "wave": [ ... ]            // WAVE_POINTS samples in -1..1 (band-limited signal, raw scale,
                                  // not display-normalized), spanning max(WAVE_MIN_MS, WAVE_PERIODS/fc)
@@ -427,6 +432,8 @@ y = b_0 x + z_1,\qquad z_1 \leftarrow b_1 x - a_1 y + z_2,\qquad z_2 \leftarrow 
 $$
 
 With `FILTER_ORDER = 4`, cascade two identical biquads (output of the first feeds the second).
+
+> **Revision note 10.1: Order-4 consequences.** At `FILTER_ORDER = 4`, the band response is the square of the single-biquad magnitude response. For two identical stages at $Q = 1$, the effective $Q$ of the cascade is about $1.55$, so the combined band is narrower than one biquad. Expected leakage at the default layout (Revision note 14.1) is about $-23\text{ dB}$ adjacent and $-48\text{ dB}$ two bands away. Consequences: (1) the Web Audio reference graph must also use two `BiquadFilterNode`s in series, or the parity test compares different filters; (2) on retune, both stages take the same new coefficients at the same time, so the cascade never mixes old and new values (Section 10.2).
 
 **10.2 Retuning.** When a band's $f_c$ or $Q$ changes, move the coefficients toward the new values over `FILTER_RAMP_SECONDS` (linear interpolation of $b_0$, $a_1$, $a_2$ per block), keeping the filter state $z_1, z_2$. Never reset state mid-stream.
 
@@ -529,7 +536,16 @@ $$
 L_{i \to j} = 20\log_{10}\frac{\text{rms}_i}{\text{rms}_j}\ \text{dB}
 $$
 
-Required: $L_{i \to i\pm1} \ge \text{LEAKAGE\_ADJ\_DB}$ and $L_{i \to i\pm2} \ge \text{LEAKAGE\_FAR\_DB}$. Report all values. If the targets are not met with `FILTER_ORDER = 2`, test with `FILTER_ORDER = 4` and report both. Do not hide failures.
+Required: $L_{i \to i\pm1} \ge \text{LEAKAGE\_ADJ\_DB}$ and $L_{i \to i\pm2} \ge \text{LEAKAGE\_FAR\_DB}$. Report all values. Measure at the default `FILTER_ORDER = 4` and also report the `FILTER_ORDER = 2` values, so the effect of the order is visible. Do not hide failures.
+
+> **Revision note 14.1: Expected results at default settings.** Computed from the Section 10.1 response with the default band layout ($60, 250, 1000, 4000, 12000\text{ Hz}$), $\beta = 0.5$, and the $Q_{\min} = 1$ clamp (the raw $Q$ for the 250 Hz band is about $0.67$, so the clamp applies):
+>
+> | Pair | `FILTER_ORDER = 2` | `FILTER_ORDER = 4` | Target |
+> | ----- | ----- | ----- | ----- |
+> | 250 Hz sine into the 1 kHz band (adjacent) | $-11.8\text{ dB}$ (fails) | $-23.6\text{ dB}$ | $12\text{ dB}$ |
+> | 250 Hz sine into the 4 kHz band (two away) | $-24.1\text{ dB}$ (borderline) | $-48.2\text{ dB}$ | $24\text{ dB}$ |
+>
+> Order 4 is therefore the default. A port or test that gets order 2 results far from these numbers should check its filter coefficients first (Section 10.1).
 
 **Reference signals (generated in code, no copyrighted audio).** Use $f_s = 48000$, mono.
 
@@ -541,9 +557,11 @@ Required: $L_{i \to i\pm1} \ge \text{LEAKAGE\_ADJ\_DB}$ and $L_{i \to i\pm2} \ge
 | S4 | Hat train: seeded noise times $0.5\,e^{-t/0.02}$, first-difference filtered ($y[n] = x[n] - x[n-1]$), repeated every $0.25\text{ s}$ | $4\text{ s}$ |
 | S5 | S3 + S4 + a $1000\text{ Hz}$ sine at amplitude $0.1$ | $4\text{ s}$ |
 
-Seeded noise: xorshift32 with seed $12345$ (`x ^= x << 13; x ^= x >>> 17; x ^= x << 5`, as unsigned 32-bit, mapped to $[-1, 1]$).
+Seeded noise: xorshift32 with seed $12345$ (`x ^= x << 13; x ^= x >>> 17; x ^= x << 5`, as unsigned 32-bit; in JavaScript, apply `>>> 0` after each step). Advance the state once before each sample. Each sample is $2x/2^{32} - 1$, where $x$ is the new unsigned state, giving a value in $[-1, 1)$. The first sample uses the first advanced state.
 
 **Parity test (Task P.2).** Run S1 to S5 through the Web Audio reference graph and through the core with identical band settings. Per band, the steady-state `rms` must agree within $\pm 1\text{ dB}$ (S1, S2) and the onset times within $\pm 1$ Frame (S3 to S5). Report any larger differences.
+
+> **Revision note 14.2: Defining the reference rms.** The reference graph's band `rms` must use the same method as the core, or the ±1 dB test is meaningless. Apply the envelope follower of Section 10.3 to each band analyser's time-domain output, using an analyser large enough to cover the envelope window (for example $\text{FFT\_SIZE} = 4096$, about $85\text{ ms}$ at $48\text{ kHz}$). A 256-sample window (Revision note 2.2) is too short for bands below about $400\text{ Hz}$. With `FILTER_ORDER = 4`, the reference graph uses two identical `BiquadFilterNode`s in series. Onsets in S3 to S5 use the detector of Section 10.4 on the reference `rms`.
 
 **Conformance tolerances for ports.** Against the exported data (Task P.5): `fc` and `q` exact to $10^{-6}$; `rms` within $\pm 0.5\text{ dB}$ where $\text{rms} > 0.001$; `onset` within $\pm 1$ Frame; `level` derived from `rms`.
 
@@ -570,7 +588,7 @@ The `<script>` section order, each part under a banner comment such as `// =====
 
 1. **CONSTANTS**: every value from Section 4 and the Engine Constants table.
 2. **STATE**: host and UI state only (never core state).
-3. **CORE**: the portable engine (Section 10). Obeys Directive 4. Defined as a self-contained function so it can be serialized into the worklet and copied into other projects.
+3. **CORE**: the portable engine (Section 10). Obeys Directive 4. Defined as a self-contained function so it can be serialized into the worklet and copied into other projects. It receives every constant through its `config` argument and never reads the CONSTANTS block.
 4. **FRAME + MAPPING**: Frame helpers (Section 9) and the mapping layer (Section 11).
 5. **BROWSER INPUT ADAPTER**: audio element, Web Audio reference graph, AudioWorklet loader, `frameFromAnalysers()`.
 6. **RENDER ADAPTER**: canvas sizing, render modes, `draw()` (Frames only).
