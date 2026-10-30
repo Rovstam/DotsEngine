@@ -2,6 +2,28 @@
 
 Welcome to **DotsEngine**, a client-side, zero-dependency Web Audio API visualization engine. This document serves as the master specification, architecture diagram, operational context, and roadmap for autonomous AI agents and human contributors extending this system.
 
+## Contents
+
+- [0. Project Status, Goal & How to Read This Guide](#0-project-status-goal--how-to-read-this-guide)
+- [1. Project Identity & Core Vision](#1-project-identity--core-vision)
+- [2. Audio Pipeline & Technical Architecture](#2-audio-pipeline--technical-architecture)
+- [3. Dynamic Spectral Peak Detection](#3-dynamic-spectral-peak-detection)
+- [4. Technical Stack & Configuration Constants](#4-technical-stack--configuration-constants)
+- [5. Development Directives & Rules for Agents](#5-development-directives--rules-for-agents)
+- [6. Master Roadmap & Backlog for Autonomous Agents](#6-master-roadmap--backlog-for-autonomous-agents)
+- [7. Quickstart for Autonomous Agents](#7-quickstart-for-autonomous-agents)
+- [8. Portable Engine Architecture](#8-portable-engine-architecture)
+- [9. Frame Contract (engine output)](#9-frame-contract-engine-output)
+- [10. Core DSP Specification](#10-core-dsp-specification)
+- [11. Mapping Layer (turns numbers into expression)](#11-mapping-layer-turns-numbers-into-expression)
+- [12. Hosts and Capture Models](#12-hosts-and-capture-models)
+- [13. UI Specification (browser adapter)](#13-ui-specification-browser-adapter)
+- [14. Verification and Conformance Plan](#14-verification-and-conformance-plan)
+- [15. Error Handling Matrix](#15-error-handling-matrix)
+- [16. Code Organization Inside the Single File](#16-code-organization-inside-the-single-file)
+- [17. Changelog](#17-changelog)
+- [18. Hand-off Instructions for the Building AI](#18-hand-off-instructions-for-the-building-ai)
+
 ## 0. Project Status, Goal & How to Read This Guide
 
 > **Status:** No source code exists yet. Function names in this guide (`initAudioContext()`, `setupBandFiltersAndAnalysers()`, `draw()`) are **planned** names, not references to an existing file.
@@ -12,7 +34,7 @@ Welcome to **DotsEngine**, a client-side, zero-dependency Web Audio API visualiz
 >
 > **Reading order for the building AI:** Section 18 (hand-off instructions) first, then Sections 0 to 7 in order, then Sections 8 to 17. Read the entire file before writing code.
 >
-> **Precedence when text conflicts:** Directives (Section 5, including added ones) > Sections 8 to 12 (engine architecture) > Revision notes and Additions > original body text. Revision notes are corrections and override the older text they refer to.
+> **Precedence when text conflicts:** A revision note overrides the exact text it refers to. Otherwise, Directives (Section 5, including added ones) > Sections 8 to 12 (engine architecture) > Additions > original body text.
 >
 > **Revision policy:** Blocks labelled **Revision note** or **Addition** were added on top of the owner's original text. Nothing from the original was removed. Any removal requires the owner's explicit authorization each time (Directive 5).
 >
@@ -100,7 +122,7 @@ The Web Audio node graph above is the **browser reference graph**. It is built f
 
 Before or during playback, DotsEngine executes a short broad spectrum scan using the `mainAnalyserNode` to determine where energy is centered:
 
-1. **Sampling:** Collects frequency bin data over an analysis window ($\tau = 3000\text{ ms}$).
+1. **Sampling:** Collects frequency bin data over an analysis window ($\tau = 3000\text{ ms}$). This window is superseded by Revision note 3.4 (`ANALYSIS_DURATION_MS`).
 
 2. **Smoothing:** Applies a moving window average across bins:
    
@@ -112,7 +134,7 @@ Before or during playback, DotsEngine executes a short broad spectrum scan using
    
    where $k = 2$ (5-bin window).
 
-3. **Local Maxima Detection:** Identifies peaks where $S[i] > S[i-1]$ and $S[i] > S[i+1]$ above noise floor threshold ($\epsilon = 10$).
+3. **Local Maxima Detection:** Identifies peaks where $S[i] > S[i-1]$ and $S[i] > S[i+1]$ above the thresholds in Revision note 3.3 (the noise floor $\epsilon = 10$ is superseded by `PEAK_FLOOR_DB` and `PEAK_REL_DB`).
 
 4. **Bin-to-Hertz Conversion:** Converts bin index $i$ to center frequency $f_c$:
    
@@ -127,10 +149,10 @@ Before or during playback, DotsEngine executes a short broad spectrum scan using
 
 > **Revision note 3.1: Scan resolution.** With $\text{FFT\_SIZE} = 512$ each bin is about $86\text{ Hz}$ wide at $44.1\text{ kHz}$, too coarse for bass. The peak scan must use $\text{CORE\_FFT\_SIZE} = 4096$ (about $10.8\text{ Hz}$ per bin), on a **separate** analyser or the core's own FFT.
 >
-> **Revision note 3.2: Simpler conversion.** Equivalent to step 4:
+> **Revision note 3.2: Simpler conversion.** Equivalent to step 4 for any FFT size $N$ (where $N$ is the size of the analyser or core that produced the spectrum):
 >
 > $$
-> f_c = i \times \frac{f_{\text{sample}}}{\text{FFT\_SIZE}}
+> f_c = i \times \frac{f_{\text{sample}}}{N}
 > $$
 >
 > **Revision note 3.3: Peak count rules.** Let $P$ be the number of accepted peaks and $N$ the band count.
@@ -165,10 +187,10 @@ All constants live in one constants block (Directive 9). Values are defaults and
 | ----- | ----- | ----- |
 | `FRAME_RATE_HZ` | `60` | Rate at which the core emits Frames (Section 9) |
 | `WAVE_POINTS` | `64` | Samples in each band's `wave` snippet |
-| `WAVE_MIN_MS` / `WAVE_PERIODS` | `20` / `3` | Wave window per band: $\max(\text{WAVE\_MIN\_MS},\ \text{WAVE\_PERIODS}/f_c)$ |
+| `WAVE_MIN_MS` / `WAVE_PERIODS` | `20` / `3` | Wave window per band, in seconds: $\max(\text{WAVE\_MIN\_MS}/1000,\ \text{WAVE\_PERIODS}/f_c)$ |
 | `CORE_FFT_SIZE` | `4096` | FFT size for the core's spectrum estimate (power of two) |
 | `CORE_HOP` | `1024` | Samples between spectrum updates |
-| `FMIN` / `FMAX` | `30` / `min(16000, 0.45 * sampleRate)` | Allowed range for band centers (Hz) |
+| `FMIN` / `FMAX` | `20` / `min(16000, 0.45 * sampleRate)` | Allowed range for band centers (Hz) |
 | `DEFAULT_BAND_FREQS` | `[60, 250, 1000, 4000, 12000]` | Fallback centers for $N = 5$; for other $N$, use log-spaced values over $[\text{FMIN}, \text{FMAX}]$ |
 | `MIN_PEAK_SPACING_OCT` | `1/3` | Minimum octave distance between accepted peaks |
 | `PEAK_FLOOR_DB` / `PEAK_REL_DB` | `-90` / `-40` | Absolute and relative peak thresholds (dBFS, dB) |
@@ -177,15 +199,17 @@ All constants live in one constants block (Directive 9). Values are defaults and
 | `FILTER_RAMP_SECONDS` | `0.05` | Retune smoothing time |
 | `Q_MIN` / `Q_MAX` | `1` / `15` | Clamp range for filter $Q$ |
 | `FILTER_ORDER` | `4` | `4` = two cascaded biquads per band (default, needed for the leakage targets, Revision note 14.1). `2` = one biquad per band (cheaper, fails the adjacent target at default settings) |
-| `ENV_TAU_MIN_MS` / `ENV_TAU_PERIODS` | `10` / `4` | Envelope time constant: $\tau_{\text{env}} = \max(\text{ENV\_TAU\_MIN\_MS},\ \text{ENV\_TAU\_PERIODS}/f_c)$ |
+| `ENV_TAU_MIN_MS` / `ENV_TAU_PERIODS` | `10` / `4` | Envelope time constant, in seconds: $\tau_{\text{env}} = \max(\text{ENV\_TAU\_MIN\_MS}/1000,\ \text{ENV\_TAU\_PERIODS}/f_c)$ |
 | `DB_RANGE` | `50` | Level mapping range in dB (Section 9) |
 | `RMS_EPS` | `1e-9` | Floor applied to `rms` before the logarithm, so silence maps to level 0 instead of an undefined value |
 | `ONSET_RATIO` / `ONSET_SLOW_TAU_MS` / `ONSET_REFRACTORY_MS` | `1.5` / `200` / `80` | Onset detection parameters |
+| `ONSET_PULSE_MS` | `80` | Decay time constant of the onset pulse (Section 11) |
 | `ATTACK_MS` / `RELEASE_MS` | `5` / `120` | Default mapping-layer smoothing (Section 11) |
 | `NORM_FLOOR` | `0.02` | Below this normalized level a band is treated as silent (no auto-gain) |
 | `DISPLAY_GAIN_MAX` | `20` | Upper limit of visual auto-gain |
 | `LEAKAGE_ADJ_DB` / `LEAKAGE_FAR_DB` | `12` / `24` | Required attenuation at adjacent / two-bands-away centers (Section 14) |
 | `LATENCY_TARGET_MS` | `30` | Maximum audio-to-Frame latency in the browser, excluding output device latency |
+| `BAND_PALETTE` | Fixed default list | One color per band, length at least `MAX_BANDS` (used by renderers, Directive 7) |
 
 ## 5. Development Directives & Rules for Agents
 
@@ -207,7 +231,7 @@ When generating, modifying, or refactoring code within DotsEngine, agents **must
 
 6. **Display Gain Is Visual Only:** Adaptive normalization for drawing is applied in the renderer or mapping layer, never in the core's output and never in the audio path. Bands below `NORM_FLOOR` are drawn as a calm flat line, not amplified noise. Raw core output stays untouched for testing.
 
-7. **Canvas Hygiene:** Size the canvas with `devicePixelRatio` (`canvas.width = cssWidth * dpr`, then `ctx.scale(dpr, dpr)`) and re-run on a debounced `resize`. Use `requestAnimationFrame`. Pause the loop when `document.hidden` is true. Allocate typed arrays once, never inside `draw()`. Draw on a dark background, one color per band (`bandColorsGlobal`, a fixed default palette). Optional glow can be disabled for performance.
+7. **Canvas Hygiene:** Size the canvas with `devicePixelRatio` (`canvas.width = cssWidth * dpr`, then `ctx.scale(dpr, dpr)`) and re-run on a debounced `resize`. Use `requestAnimationFrame`. Pause the loop when `document.hidden` is true. Allocate typed arrays once, never inside `draw()`. Draw on a dark background, one color per band from `BAND_PALETTE` (Section 4). Optional glow can be disabled for performance.
 
 8. **Visible Errors:** Every failure in Section 15 shows a short human-readable message in the status area. Never fail silently. Errors must not stop the render loop.
 
@@ -223,7 +247,7 @@ Agents taking on feature developments should select from these prioritized modul
 
 ### Phase 0: Baseline MVP (do this first)
 
-* \[ \] **Task 0.1: Single-file baseline**
+- [ ] **Task 0.1: Single-file baseline**
   * *Objective:* Build the one `.html` file implementing Sections 2 to 4 with the **Web Audio reference graph**: file loading, playback, the bandpass bank, per-band analysers, and the oscilloscope renderer.
   * *Audio input:* File picker plus drag-and-drop for local audio files.
   * *Frame-based rendering (important):* The renderer must draw **only from Frame objects** (Section 9), never directly from `AnalyserNode`s. In this task a function `frameFromAnalysers()` builds each Frame from the analyser data. In Task P.3 the Frame source changes to the portable core, with no change to the renderer.
@@ -243,22 +267,22 @@ Agents taking on feature developments should select from these prioritized modul
 
 Phase P turns the baseline into an engine. Do Tasks P.1 to P.3 **before** Phase 1, because Phase 1 DSP logic (for example Task 1.1) belongs in the core.
 
-* \[ \] **Task P.1: Frame contract and mapping layer**
+- [ ] **Task P.1: Frame contract and mapping layer**
   * *Objective:* Implement the Frame structure (Section 9) and the mapping layer (Section 11) as separate code sections, used by the baseline renderer.
 
-* \[ \] **Task P.2: Portable core**
+- [ ] **Task P.2: Portable core**
   * *Objective:* Implement Section 10 as pure code that follows Directive 4: biquad bank, envelope followers, onset detector, wave snippets, rolling spectrum, band allocation. Add the **parity test** (Section 14): the core and the Web Audio reference graph must agree within tolerance on the reference signals.
 
-* \[ \] **Task P.3: AudioWorklet input adapter**
+- [ ] **Task P.3: AudioWorklet input adapter**
   * *Objective:* Run the core on live audio in the browser through an `AudioWorkletNode`. Create the worklet from a `Blob` URL so the file stays single-file. The core source is defined once as a self-contained function and serialized with `Function.prototype.toString()` into the worklet code, which Directive 4 makes possible. The worklet posts Frames at `FRAME_RATE_HZ`. The monitor path to the speakers is unchanged. Keep the Web Audio reference graph available behind a developer toggle for parity testing.
 
-* \[ \] **Task P.4: Offline bake (host-independent export)**
+- [ ] **Task P.4: Offline bake (host-independent export)**
   * *Objective:* "Export bake" button: decode a loaded audio file, run the core faster than real time (no playback), and download Frames at a fixed rate as JSON Lines and as CSV (one column per band level). This is the portability path for hosts that cannot capture live audio (Section 12). Optionally run a full-track spectrum scan first for better band allocation.
 
-* \[ \] **Task P.5: Conformance export**
+- [ ] **Task P.5: Conformance export**
   * *Objective:* "Export conformance data" button that generates the reference signals from Section 14 and downloads their expected core output as JSON, so a port to another language can be verified against it.
 
-* \[ \] **Task P.6: Live data stream adapter (optional)**
+- [ ] **Task P.6: Live data stream adapter (optional)**
   * *Objective:* Optional WebSocket sender that streams Frames as JSON to a user-entered `ws://` address (default off). Browsers cannot send UDP or OSC directly, so a small external relay would be needed for OSC hosts. Document this limitation in the UI help text.
 
 ### Definition of Done (applies to every task)
@@ -271,7 +295,7 @@ Phase P turns the baseline into an engine. Do Tasks P.1 to P.3 **before** Phase 
 
 ### Phase 1: Engine Core & Audio Processing
 
-* \[ \] **Task 1.1: Automatic Dynamic** $Q$ **Bandwidth Tuning**
+- [ ] **Task 1.1: Automatic Dynamic** $Q$ **Bandwidth Tuning**
 
   * *Objective:* Compute filter quality factor $Q$ dynamically from adjacent peak spacing. Spacing $s_i$ sets the target bandwidth $\Delta f_i$, scaled by an overlap factor $\beta$ (default $0.5$, tunable):
     
@@ -280,13 +304,13 @@ Phase P turns the baseline into an engine. Do Tasks P.1 to P.3 **before** Phase 
     s_i = f_{c, i+1} - f_{c, i}, \quad \Delta f_i = \beta \cdot s_i, \quad Q_i = \frac{f_{c,i}}{\Delta f_i}
     $$
 
-* \[ \] **Task 1.2: Real-Time Microphone Input Stream**
+- [ ] **Task 1.2: Real-Time Microphone Input Stream**
 
   * *Objective:* Add toggle for `navigator.mediaDevices.getUserMedia({ audio: true })` to process live microphone inputs through the bandpass filter graph.
 
   * *Routing:* Mic input must not reach `audioContext.destination` by default, to prevent feedback. Mic mode either bypasses the monitor path or requires headphones.
 
-* \[ \] **Task 1.3: Dynamic Band Count Slider**
+- [ ] **Task 1.3: Dynamic Band Count Slider**
 
   * *Objective:* Allow users to adjust channel count $N \in [2, 10]$ in real-time with automatic node reconstruction.
 
@@ -304,7 +328,7 @@ Phase P turns the baseline into an engine. Do Tasks P.1 to P.3 **before** Phase 
 
 ### Phase 2: Canvas Rendering & Shader Extensions
 
-* \[ \] **Task 2.1: Multi-Mode Render Engine**
+- [ ] **Task 2.1: Multi-Mode Render Engine**
 
   * *Objective:* Introduce visual mode selector:
 
@@ -316,34 +340,30 @@ Phase P turns the baseline into an engine. Do Tasks P.1 to P.3 **before** Phase 
 
     4. *3D Waveform Mesh* (WebGL; separate render path from the Canvas 2D modes)
 
-* \[ \] **Task 2.2: Transient Smoothing (LERP Interpolation)**
+- [ ] **Task 2.2: Transient Smoothing (Section 11 only)**
 
-  * *Objective:* Apply frame-rate-independent linear interpolation to smooth sudden transients, with $\alpha = 1 - e^{-\Delta t / \tau}$, frame time $\Delta t$, and time constant $\tau = 50\text{ ms}$ (default):
+  * *Objective:* Smooth sudden transients with the attack/release stage of the mapping layer (Section 11, `ATTACK_MS` and `RELEASE_MS`). There is no separate LERP stage (Revision note 2.6).
     
 
-    $$
-    Y_{\text{rendered}} = Y_{\text{prev}} + \alpha \cdot (Y_{\text{target}} - Y_{\text{prev}})
-    $$
-
-> **Revision note 2.1: Where smoothing lives.** Task 2.2 smoothing belongs in the **mapping layer** (Section 11) so that every host gets it, and it is applied only to values used for display, never to the core's raw output or to test data.
+> **Revision note 2.4: Where smoothing lives.** Task 2.2 smoothing belongs in the **mapping layer** (Section 11) so that every host gets it, and it is applied only to values used for display, never to the core's raw output or to test data.
 >
-> **Revision note 2.2: Renderers are adapters.** Every render mode in Task 2.1 consumes Frames only. The WebGL mode must fall back to a Canvas 2D mode if WebGL is unavailable.
+> **Revision note 2.5: Renderers are adapters.** Every render mode in Task 2.1 consumes Frames only. The WebGL mode must fall back to a Canvas 2D mode if WebGL is unavailable.
 >
-> **Revision note 2.4: Smoothing is applied once.** Section 11 (attack/release) is the only smoothing stage in the mapping layer. Task 2.2 is met by setting Section 11's parameters, not by adding a second LERP. Do not chain both, because the lag would stack.
+> **Revision note 2.6: Smoothing is applied once.** Section 11 (attack/release) is the only smoothing stage in the mapping layer. Task 2.2 is met by setting Section 11's parameters, not by adding a second LERP. Do not chain both, because the lag would stack.
 
 ### Phase 3: Advanced AI Capabilities
 
-* \[ \] **Task 3.2: AI-Generated Canvas Shader Effects**
+- [ ] **Task 3.1: AI-Generated Canvas Shader Effects**
 
   * *Objective:* Request canvas overlay blend modes and glow intensities tailored to audio characteristics.
 
 ### Phase 4: Persistence & Exporting
 
-* \[ \] **Task 4.1: Custom Preset Storage**
+- [ ] **Task 4.1: Custom Preset Storage**
 
   * *Objective:* Save/load custom EQ curves, channel definitions, and color themes in `localStorage`.
 
-* \[ \] **Task 4.2: Canvas Video Recorder**
+- [ ] **Task 4.2: Canvas Video Recorder**
 
   * *Objective:* Capture the canvas with `canvas.captureStream()` and record with `MediaRecorder` to WebM. Recorded audio must come from a `MediaStreamAudioDestinationNode` tapped from the graph, not from the speaker output.
 
@@ -386,7 +406,7 @@ DotsEngine is four layers. Only layers 2 and 3 are the "engine" and must be port
 
 ## 9. Frame Contract (engine output)
 
-The core emits one Frame every $1/\text{FRAME\_RATE\_HZ}$ seconds of **audio time**. A Frame is plain data, so it can be serialized as JSON, CSV, OSC messages or shared memory.
+The core emits one Frame every $1/\text{FRAME\_RATE\_HZ}$ seconds of **audio time**. A Frame is plain data, so it can be serialized as JSON, CSV, OSC messages or shared memory. The example below is illustrative: its `//` comments are annotations, not valid JSON.
 
 ```
 {
@@ -405,7 +425,7 @@ The core emits one Frame every $1/\text{FRAME\_RATE\_HZ}$ seconds of **audio tim
       "level": 0.57,             // 0..1, from rms: clamp((20*log10(max(rms, RMS_EPS)) + DB_RANGE) / DB_RANGE, 0, 1)
       "onset": 0,                // 1 on the Frame where an onset is detected, else 0
       "wave": [ ... ]            // WAVE_POINTS samples in -1..1 (band-limited signal, raw scale,
-                                 // not display-normalized), spanning max(WAVE_MIN_MS, WAVE_PERIODS/fc)
+                                 // not display-normalized), spanning max(WAVE_MIN_MS/1000, WAVE_PERIODS/fc) seconds
     }
   ]
 }
@@ -437,7 +457,7 @@ With `FILTER_ORDER = 4`, cascade two identical biquads (output of the first feed
 
 > **Revision note 10.1: Order-4 consequences.** At `FILTER_ORDER = 4`, the band response is the square of the single-biquad magnitude response. For two identical stages at $Q = 1$, the effective $Q$ of the cascade is about $1.55$, so the combined band is narrower than one biquad. Expected leakage at the default layout (worst pair, Revision note 14.1) is about $-22\text{ dB}$ adjacent and $-47\text{ dB}$ two bands away. Consequences: (1) the Web Audio reference graph must also use two `BiquadFilterNode`s in series, or the parity test compares different filters; (2) on retune, both stages take the same new coefficients at the same time, so the cascade never mixes old and new values (Section 10.2).
 
-**10.2 Retuning.** When a band's $f_c$ or $Q$ changes, move the coefficients toward the new values over `FILTER_RAMP_SECONDS` (linear interpolation of $b_0$, $a_1$, $a_2$ per block), keeping the filter state $z_1, z_2$. Never reset state mid-stream.
+**10.2 Retuning.** When a band's $f_c$ or $Q$ changes, move the coefficients toward the new values over `FILTER_RAMP_SECONDS` (linear interpolation of $b_0$, $b_2$, $a_1$, $a_2$ per block; for a bandpass $b_2 = -b_0$, so both must move), keeping the filter state $z_1, z_2$. Never reset state mid-stream. The Web Audio reference uses `setTargetAtTime` (Gotcha 5), which differs from this ramp. The parity test runs with fixed band settings, so this difference does not affect it.
 
 **10.3 Envelope follower (band RMS).** For each band, with the filtered sample $y$:
 
@@ -449,7 +469,7 @@ where $\tau_{\text{env}} = \max(\text{ENV\_TAU\_MIN\_MS}/1000,\ \text{ENV\_TAU\_
 
 **10.4 Onset detection.** Keep a slow follower of `rms` with time constant `ONSET_SLOW_TAU_MS`. Emit `onset = 1` when $\text{rms} > \text{ONSET\_RATIO} \times \text{slow}$ and the band's last onset was more than `ONSET_REFRACTORY_MS` ago (measured in audio time).
 
-**10.5 Wave snippet.** Keep a ring buffer per band of the filtered samples (length covering the longest wave window). At each Frame, resample the last $\max(\text{WAVE\_MIN\_MS},\ \text{WAVE\_PERIODS}/f_c)$ of signal to `WAVE_POINTS` points by linear interpolation.
+**10.5 Wave snippet.** Keep a ring buffer per band of the filtered samples (length covering the longest wave window). At each Frame, resample the last $\max(\text{WAVE\_MIN\_MS}/1000,\ \text{WAVE\_PERIODS}/f_c)$ seconds of signal to `WAVE_POINTS` points by linear interpolation.
 
 **10.6 Rolling spectrum and allocation.**
 1. Maintain a mono mix ring buffer. Every `CORE_HOP` samples, compute a magnitude spectrum with a Hann window of `CORE_FFT_SIZE` using a radix-2 FFT implemented in the core (no library).
@@ -480,7 +500,7 @@ y \leftarrow y + \alpha\,(x - y),\qquad \alpha = 1 - e^{-\Delta t/\tau},\quad \t
 $$
 
 2. **Adaptive normalization (display only):** track a slow peak follower of $y$; output $y / \max(\text{peak},\ \text{NORM\_FLOOR})$ clamped to $[0, 1]$, with the gain limited to `DISPLAY_GAIN_MAX`.
-3. **Onset pulse:** when `onset = 1`, add an impulse that decays with time constant $80\text{ ms}$, used for flashes, particles or kicks.
+3. **Onset pulse:** when `onset = 1`, add an impulse that decays with time constant `ONSET_PULSE_MS`, used for flashes, particles or kicks.
 4. **Visual parameters (oscilloscope baseline):** line amplitude $\propto$ normalized level; the waveform shape comes from `wave`; color from the band palette; brightness/glow from the onset pulse.
 
 Other render modes and hosts choose their own parameters (scale, emission rate, position, color) from the same four inputs: smoothed level, normalized level, onset pulse and `wave`. This mapping is where the "feel" of the product is tuned, so keep every constant adjustable.
@@ -559,6 +579,8 @@ Required: $L_{i \to i\pm1} \ge \text{LEAKAGE\_ADJ\_DB}$ and $L_{i \to i\pm2} \ge
 | S4 | Hat train: seeded noise times $0.5\,e^{-t/0.02}$, first-difference filtered ($y[n] = x[n] - x[n-1]$), repeated every $0.25\text{ s}$ | $4\text{ s}$ |
 | S5 | S3 + S4 + a $1000\text{ Hz}$ sine at amplitude $0.1$ | $4\text{ s}$ |
 
+In S3 and S4, the envelope time $t$ is measured from the start of each burst.
+
 Seeded noise: xorshift32 with seed $12345$ (`x ^= x << 13; x ^= x >>> 17; x ^= x << 5`, as unsigned 32-bit; in JavaScript, apply `>>> 0` after each step). Advance the state once before each sample. Each sample is $2x/2^{32} - 1$, where $x$ is the new unsigned state, giving a value in $[-1, 1)$. The first sample uses the first advanced state. Each signal S1 to S5 starts from seed $12345$. Within a signal the state advances once per output sample across the whole duration, including samples between bursts, and is never reseeded at a burst. The first-difference filter in S4 uses $x[-1] = 0$.
 
 **Parity test (Task P.2).** Run S1 to S5 through the Web Audio reference graph and through the core with identical band settings. Per band, the steady-state `rms` must agree within $\pm 1\text{ dB}$ (S1, S2) and the onset times within $\pm 1$ Frame (S3 to S5). Report any larger differences.
@@ -608,6 +630,7 @@ The building AI appends one entry per work session. Do not edit earlier entries.
 | Date | Author | Change | Acceptance criteria status |
 | ----- | ----- | ----- | ----- |
 | (initial) | Guide author | Guide created | n/a |
+| 2026-10-30 | AI assistant (owner-requested review) | Fixed ms/seconds units (Sections 4, 9, 10.5), precedence rule, Section 3 superseded text, Revision note 3.2 variable, FMIN to 20 Hz, Task 2.2 smoothing (Section 11 only), constants (ONSET_PULSE_MS, BAND_PALETTE), 10.2 coefficients, S3 to S5 envelope time, duplicate Phase 2 note numbers, Task 3.2 to 3.1, Section 6 checkboxes, added Contents | n/a (guide edit only) |
 
 ## 18. Hand-off Instructions for the Building AI
 

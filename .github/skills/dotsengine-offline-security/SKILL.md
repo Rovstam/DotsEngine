@@ -1,0 +1,26 @@
+---
+name: dotsengine-offline-security
+description: "Use when DotsEngine work touches network access, external scripts or fonts, keys or secrets, user audio and files, saved presets, exports and streams, test signals and licenses, or anything that could break the offline, run-anywhere goal. Covers the zero-network rule for the engine, the CDN allowance, input handling, privacy and licensing guardrails."
+---
+
+# DotsEngine Offline, Privacy and Licensing Guardrails
+
+## Offline by design
+- The engine (core, mapping, renderer, exports) works with zero network access. Gemini and any network AI are out of scope for the whole project.
+- Allowed external loads: only the CDN assets the guide names (Tailwind styles, Inter font). The page must stay fully usable if they fail (no layout that depends only on them, system-font fallback). Adding any other script, style, font, image or request is an OWNER change; never add one yourself.
+- No `fetch`, `XMLHttpRequest`, beacons, analytics or telemetry. The one allowed network feature is the optional WebSocket sender of Task P.6: default off, only to an address the owner types, sends Frames only, never audio.
+
+## User data
+- User audio never leaves the page: no uploads, no logging of file contents. Files are read through object URLs or `decodeAudioData` locally.
+- Saved presets (Task 4.1) use `localStorage` only for settings, wrapped in try/catch with an in-memory fallback. No audio, no personal data.
+- Never put keys, tokens or machine-specific absolute paths in files.
+
+## Input safety
+- File names and any text shown in the page use `textContent`, never `innerHTML`. No `eval`, no `new Function` on user data. The only allowed `Function.prototype.toString()` use is serializing the project's own core into the worklet source.
+- Validate file type and handle decode failure with a visible message. Bound anything sized by user input (band count within `MIN_BANDS` to `MAX_BANDS`, buffers sized once).
+- Exports (bake, conformance) are generated locally and downloaded; they contain Frames and config, not audio.
+
+## Licensing
+- Test signals are generated in code (guide Section 14). Do not bundle copyrighted audio.
+- Record any third-party library or font you add (name, version, source, license) in the guide's changelog row; adding one is an OWNER change.
+- The name DotsEngine is the owner's; do not rename it or present third-party names as project names.
