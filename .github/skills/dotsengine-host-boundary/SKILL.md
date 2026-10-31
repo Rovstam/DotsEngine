@@ -15,7 +15,7 @@ No second host, no OSC or WebSocket sender before Task P.6, no native app, no pl
 2. The Frame is the only interface. A new host needs a new input adapter and a new output adapter, never changes to the core.
 3. Renderers read Frames only: levels, onsets, `wave`, `fc`, `global`. If a renderer would have to guess a value, the engine should expose it; adding a Frame field is an OWNER change.
 4. View-only things (glow, trails, particles, colors, blending, camera, HUD) live in the renderer and no rule may depend on them. Their durations and shapes are renderer constants.
-5. Per-band manipulation the owner wants (solo, mute, gain, color, thickness, smoothing) belongs in the mapping layer and renderer state, not in the core. Adding those controls is an OWNER feature unless the guide lists them.
+5. Every band's data is independent, so any output can map each separated part to anything: visuals, waves, 2D or 3D scenes, video. That mapping lives in the mapping layer and the output adapter, never in the core. Built-in controls for it (solo, mute, gain) are not required; add them only if the guide lists them.
 6. Input leaves the browser as audio blocks (file, microphone, later others). A new source must produce the same blocks and the same `sampleRate` handling.
 7. Timing follows audio time. Hosts with fixed ticks (20 per second, frame steps) read the latest Frame or interpolate by `t`.
 

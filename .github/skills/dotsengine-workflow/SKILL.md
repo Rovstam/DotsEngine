@@ -5,7 +5,7 @@ description: "Use for any DotsEngine task: implementing, reviewing, debugging, p
 
 # DotsEngine Workflow
 
-DotsEngine is a portable multi-band audio analysis engine. Owner goal: show music by splitting it automatically into frequency bands that stand in for instruments, draw each band as its own part, let the parts blend into one picture, and let the owner manipulate each part at will; offline, and portable to other hosts. The first host is one file, `dotsengine.html`. The guide is `dotsengine_portable_engine_guide.md` (exact name, never renamed). Never assume a feature exists without checking it: the guide can lag behind the code and the code can lag behind the guide.
+DotsEngine is a portable multi-band audio analysis engine. Owner goal: show music by splitting it automatically into frequency bands that stand in for instruments, keep each separated part independent, and let the owner drive anything with what the separation produces (visuals, waves, 2D or 3D scenes, any output that can become video); offline, and portable to other hosts. The first host is one file, `dotsengine.html`. The guide is `dotsengine_portable_engine_guide.md` (exact name, never renamed). Never assume a feature exists without checking it: the guide can lag behind the code and the code can lag behind the guide.
 
 ## Procedure
 
@@ -16,39 +16,44 @@ DotsEngine is a portable multi-band audio analysis engine. Owner goal: show musi
 5. **Use the matching skills:** core, DSP, Frame, mapping -> `dotsengine-core-architecture`; adapters, renderers, exports, new hosts -> `dotsengine-host-boundary`; Web Audio, worklet, Canvas, UI -> `dotsengine-audio-practices`; reviewing -> `dotsengine-review-checklists`; claims and owner steps -> `dotsengine-verification`; network, secrets, licenses, user audio -> `dotsengine-offline-security`.
 6. **Hand off, then record.** Run nothing; give the owner browser steps (see `dotsengine-verification`). Update the guide once at the end per [guide-file.md](./references/guide-file.md). Keep replies as short as possible.
 
-## Change policy: AUTO versus OWNER
+## Roles and the review loop
 
-The Reviewer finds, the Implementer fixes, nobody stops to ask in between. Every finding and every change is AUTO or OWNER. When unsure, choose OWNER.
+Reviewer -> Implementer -> Reviewer, with no stop to ask the owner in between.
 
-**AUTO (do it, no confirmation):**
-- Bugs: wrong math, unit mixups (ms vs seconds), off-by-one, NaN or Infinity paths, missing `RMS_EPS` or Nyquist clamps, state not kept across retunes, wrong cascade stage handling.
+- **Reviewer plans** (read-only): finds problems, proves them, writes ordered plan steps (`P-`) and findings (`R-`), and classifies each AUTO or OWNER. When unsure, OWNER.
+- **Implementer builds only what was planned.** It implements AUTO items from the plan, or an exact small change the owner names in the current request. No plan and the request is bigger than that: hand it to the Reviewer first. No extra features, no cleanups, no on-its-own improvements; those become NEW items.
+- **Holds:** when the Implementer meets something new or unexpected (for example code that seems to need deleting), it does not decide it. If safe, it comments it out as a HOLD block and the page must still load; if not safe, it leaves it and records a NEW item. It finishes the unaffected steps and hands the holds back. Marker format: `// [HOLD H-001] reason` ... `// [/HOLD H-001]` (`<!-- -->` in HTML, `/* */` in CSS). Find them with grep `[HOLD`.
+- **Hold review:** the Reviewer investigates every hold and NEW item and plans one of: restore, keep disabled, fix, or `[REMOVAL CANDIDATE]`. Then the Implementer runs again. After 3 rounds on the same item, it goes in the owner report.
+- **Very delicate findings** stop the loop for that area: secrets or personal data; any network call or data sent anywhere (the engine is offline); suspicious or unexplained code; corrupted, duplicated or conflicting files or git state; the guide and the code disagreeing in a way that suggests lost work; anything needing a destructive command. Leave the area untouched and say `Suggest running the Purger agent: <one-line reason>`.
+
+### AUTO versus OWNER
+**AUTO (planned work the Implementer may do without asking):**
+- Bugs: wrong math, unit mixups (ms vs seconds), off-by-one, NaN or Infinity paths, missing `RMS_EPS` or Nyquist clamps, state not kept across retunes, cascade stages not both handled.
 - Code that violates a guide Directive and can be made to comply (core purity, config passthrough, single file, resume on gesture, analyser wiring per the guide's verification note, canvas hygiene).
 - Missing validation, bounds, guards and the visible error messages required by guide Section 15.
 - Leaks and cleanup: listeners, audio nodes on rebuild, object URLs, animation frames, worklet ports.
-- Hot-path allocations (per block, per frame); redundant work with identical results.
-- Small behavior-preserving refactors inside the function being fixed; comments that explain why.
-- Mechanical guide fixes: typos, numbering, unit consistency, broken anchors, a number that contradicts its own formula, a table that does not match a recalculation.
+- Hot-path allocations (per block, per frame).
+- Small behavior-preserving changes inside the function being fixed.
+- Mechanical guide fixes: typos, numbering, unit consistency, broken anchors, a number that contradicts its own formula.
 - Making code match the guide when the guide is clear and the code is wrong.
 
-**OWNER (do not do; list in the report with the decision and a recommended option):**
+**OWNER (listed in the report with a recommended option; not implemented unless the owner's current request names that exact change):**
 - Changing the Frame contract (field names, meanings, units) or the core API (`create`, `process`, `nextFrame`, `setBandCount`, `reset`).
 - Changing a DSP algorithm or a default number in the guide (filter order, Q clamps, level formula, onset rule, thresholds, FFT sizes, smoothing defaults, leakage targets).
 - Changing audio topology: what connects to `destination`, adding or removing taps, the monitor path.
-- Adding or removing features, UI controls, render modes, tasks or phases; starting a later phase early; per-band controls, effects or new input sources the guide does not list.
-- Adding files, splitting the single file, new dependencies, CDN scripts, network calls, build tooling, installs.
-- Restructuring (rewriting a code section rather than fixing inside it, reordering the section layout, renaming public functions or constants used across sections).
+- Adding or removing features, UI controls, render modes, outputs, tasks or phases; starting a later phase early.
+- Adding files, splitting the single file, new dependencies, CDN scripts, network calls, build tooling, installs, a local AI model.
+- Restructuring (rewriting a code section rather than fixing inside it, reordering sections, renaming public functions or constants used across sections).
 - Semantic edits to guide text (directives, specs, numbers, contract) and any edit to agent or skill files.
-- Anything that needs deletion (see below).
+- Anything that needs deletion.
 
-A direct request from the owner in the current message for an OWNER change authorizes exactly that change.
+## No deletion without authorization (every agent, every time)
 
-## No deletion without authorization (applies to every agent, every time)
+The owner decides what is removed, not the agent, even when removal is clearly best. Authorization must be explicit, in the **current request**, and name the thing; earlier permission never carries over. Nobody stops the task to ask: comment it out as a HOLD, finish the rest, and report.
 
-The owner decides what is removed, not the agent, even when removal is clearly best. Authorization must be explicit, in the **current request**, and name the thing; earlier permission never carries over. Never stop the task to ask: leave the removal, finish the rest, and report.
+Needs authorization: deleting, moving or renaming files or folders; removing functions, constants, UI controls, features, tests, guide text, checkboxes or changelog rows; "cleaning up" dead or unused code; removing a commented-out HOLD block; destructive git; replacing `dotsengine.html` wholesale (save a new build as `dotsengine_2.html` instead).
 
-Needs authorization: deleting, moving or renaming files or folders; removing functions, constants, UI controls, features, tests, guide text, checkboxes or changelog rows; "cleaning up" dead or unused code; destructive git; replacing `dotsengine.html` wholesale (save a new build as `dotsengine_2.html` instead).
-
-Allowed without asking: replacing or rewriting lines inside the code you are asked to fix; mechanical guide fixes; creating the files a task needs (`dotsengine.html` for Task 0.1).
+Allowed without asking: rewriting lines inside the planned fix; mechanical guide fixes; creating the files a plan needs (`dotsengine.html` for Task 0.1).
 
 When something looks removable, tag it `[REMOVAL CANDIDATE]` with path and reason in the report.
 

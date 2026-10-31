@@ -1,6 +1,6 @@
 # DotsEngine: AI Agent Architecture & Planning Guide
 
-Welcome to **DotsEngine**, a client-side, zero-dependency Web Audio API visualization engine. This document serves as the master specification, architecture diagram, operational context, and roadmap for autonomous AI agents and human contributors extending this system.
+Welcome to **DotsEngine**, a portable multi-band audio analysis engine whose first host is a single-file, browser-based Web Audio visualizer. This document serves as the master specification, architecture diagram, operational context, and roadmap for autonomous AI agents and human contributors extending this system.
 
 ## Contents
 
@@ -30,15 +30,17 @@ Welcome to **DotsEngine**, a client-side, zero-dependency Web Audio API visualiz
 >
 > **Product goal (owner's decision):** DotsEngine is an **engine that can be ported anywhere**. The **browser app is the first host**, not the whole product. The product is a host-independent **analysis core** that turns audio into a stream of per-band numbers ("Frames"), plus thin **adapters** per host. Everything in this guide that is specific to the browser (Web Audio nodes, Canvas, Tailwind) belongs to the browser adapter, not the core.
 >
-> **Out of scope:** Gemini or any other network AI service. The engine must run with zero network access (CDN assets excepted, see Section 1, Principle 3).
+> **Network AI:** not used. Gemini and any other network AI service are out of scope. A **future, LOW-priority** option is optional AI that runs **locally** on the owner's machine (no network). It must never be required: the engine always works fully without it, and with zero network access (CDN assets excepted, see Section 1, Principle 3). See Task 3.1.
+>
+> **What you do with the output (owner's goal):** The engine's job ends at the Frames. The owner takes whatever the separation produces and drives anything with it: visuals, waves, 2D or 3D scenes, or any output that can become video. Each band's data is independent, so any separated part can be mapped to anything. The built-in browser renderer is only the first example of such an output.
 >
 > **Reading order for the building AI:** Section 18 (hand-off instructions) first, then Sections 0 to 7 in order, then Sections 8 to 17. Read the entire file before writing code.
 >
 > **Precedence when text conflicts:** A revision note overrides the exact text it refers to. Otherwise, Directives (Section 5, including added ones) > Sections 8 to 12 (engine architecture) > Additions > original body text.
 >
-> **Revision policy:** Blocks labelled **Revision note** or **Addition** were added on top of the owner's original text. Nothing from the original was removed. Any removal requires the owner's explicit authorization each time (Directive 5).
+> **Revision policy:** Blocks labelled **Revision note** or **Addition** were added on top of the owner's original text. Original text was replaced only where the owner approved it (each case is logged in Section 17). Removal of anything else requires the owner's explicit authorization each time (Directive 5).
 >
-> **Revision note 0.1: Opening paragraph.** The first paragraph of this file describes the original browser-only scope ("client-side, zero-dependency Web Audio API visualization engine"). This Section 0 defines the current product goal and takes precedence. Proposed replacement wording, pending owner approval: "DotsEngine is an isolated multi-band audio visualizer engine. Its first version is a browser app. The product is a portable analysis core with host adapters (Section 0)."
+> **Revision note 0.1: Opening paragraph.** The first paragraph of this file describes the original browser-only scope ("client-side, zero-dependency Web Audio API visualization engine"). This Section 0 defines the current product goal and takes precedence. **Resolved with the owner's approval (2026-10-30):** the opening sentence now reads "Welcome to **DotsEngine**, a portable multi-band audio analysis engine whose first host is a single-file, browser-based Web Audio visualizer." The earlier proposed wording is superseded.
 
 ## 1. Project Identity & Core Vision
 
@@ -227,7 +229,7 @@ When generating, modifying, or refactoring code within DotsEngine, agents **must
 
 4. **Core Purity (portability rule):** The code inside the `CORE` section (Section 16) must use **only** typed arrays, plain numbers, loops and `Math`. It must not reference `window`, `document`, `AudioContext`, `Date`, `performance`, `fetch`, closures over outer variables, or any browser API. Time comes from a sample counter, never a clock. Buffers are allocated once at initialization. No recursion. The core must be callable as `process(blockL, blockR)` with `Float32Array` inputs and must produce identical results in any environment. Everything host-specific lives in adapters.
 
-5. **No Deletion Without Explicit Authorization (owner rule):** Do not delete, overwrite, or remove any file, folder, function, feature, comment, section of this guide, or user content on your own judgment, even if it seems obsolete or harmful. If something should be removed, **stop and ask the owner for explicit authorization, every single time**, naming exactly what would be removed. Approval for one removal never covers another. Prefer additive changes. If a build would replace an existing file, save the new build under a new name (for example `dotsengine_2.html`). Only the checkboxes in Section 6 and the changelog in Section 17 may be edited in this guide by the building AI.
+5. **No Deletion on Your Own Judgment (owner rule):** Do not delete, overwrite, or remove any file, folder, function, feature, comment, section of this guide, or user content on your own judgment, even if it seems obsolete or harmful. Do not stop the work to ask either: **comment it out** as a HOLD block (Directive 13) so nothing is lost, report it, and let the Reviewer investigate. Removing anything for real, including a commented-out block, requires the owner's explicit authorization in the current request, naming exactly what is removed; approval for one removal never covers another. Prefer additive changes. If a build would replace an existing file, save the new build under a new name (for example `dotsengine_2.html`). In this guide the building AI edits only the checkboxes in Section 6, the changelog in Section 17 and the Section 0 status line. Mechanical fixes (typos, numbering, unit consistency, broken links) are planned by the Reviewer and may be applied by the Implementer. Semantic changes (numbers, behavior, contract, directives) need the owner.
 
 6. **Display Gain Is Visual Only:** Adaptive normalization for drawing is applied in the renderer or mapping layer, never in the core's output and never in the audio path. Bands below `NORM_FLOOR` are drawn as a calm flat line, not amplified noise. Raw core output stays untouched for testing.
 
@@ -240,6 +242,17 @@ When generating, modifying, or refactoring code within DotsEngine, agents **must
 10. **Report Honestly:** When finished, report which acceptance criteria passed and failed, with specifics. Never claim a test passed without running it. If something could not be tested, say so.
 
 11. **Cleanup on Rebuild:** When the band count or source changes, disconnect old audio nodes before creating new ones (this concerns the app's own nodes, not user files).
+
+12. **All Core Constants Pass Through `config`:** The core is serialized into the AudioWorklet and may be copied to other projects, so it can see **no outer variables** (Directive 4). Every tunable value the core uses (for example `FRAME_RATE_HZ`, `WAVE_POINTS`, `WAVE_MIN_MS`, `WAVE_PERIODS`, `CORE_FFT_SIZE`, `CORE_HOP`, `FMIN`, `FMAX`, `DEFAULT_BAND_FREQS`, `MIN_PEAK_SPACING_OCT`, `PEAK_FLOOR_DB`, `PEAK_REL_DB`, `REALLOC_INTERVAL_MS`, `REALLOC_HYSTERESIS_OCT`, `FILTER_RAMP_SECONDS`, `Q_MIN`, `Q_MAX`, `FILTER_ORDER`, `ENV_TAU_MIN_MS`, `ENV_TAU_PERIODS`, `DB_RANGE`, `RMS_EPS`, `ONSET_RATIO`, `ONSET_SLOW_TAU_MS`, `ONSET_REFRACTORY_MS`, `ANALYSIS_DURATION_MS`, `TARGET_NUM_BANDS`) must arrive **only** through the `config` argument of `create(sampleRate, config)`. `config` must be plain, JSON-serializable data. The conformance export (Task P.5) must include the exact `config` used, so a port can reproduce the run.
+
+13. **Review Loop, Holds and Delicate Findings (owner rule):**
+    * The **Reviewer plans.** It reads the code and the guide, finds problems, and writes the plan. It never edits.
+    * The **Implementer implements only what a Reviewer plan lists** (or an exact, small change the owner names). It adds nothing on its own judgment.
+    * If something **new or unexpected** appears (for example, something that seems to need deleting, or a problem outside the plan), the Implementer does not decide it. When the thing can be disabled safely, it **comments it out** with a HOLD marker (`// [HOLD H-001] reason`, closed by `// [/HOLD H-001]`; `<!-- ... -->` in HTML and `/* ... */` in CSS) so the page still loads and nothing is lost. If it cannot be commented out safely (live code depends on it), it leaves it untouched and records it as a NEW item. Either way it finishes the rest of the plan and hands the HOLD and NEW items back to the Reviewer.
+    * The Reviewer investigates each HOLD and NEW item (grep `[HOLD` to find them) and plans the next step: restore, keep disabled, fix, or list as `[REMOVAL CANDIDATE]`. Then the Implementer runs again. Repeat until no HOLD or NEW item remains open. If the same item is still open after 3 rounds, stop and put it in the owner report.
+    * Commented-out blocks are removed only with the owner's explicit authorization (Directive 5).
+    * **Very delicate findings** stop the loop for that area: leave it untouched and say `Suggest running the Purger agent: <one-line reason>`. Delicate means: a key, token or personal data in the code; code that sends data anywhere or any network call (the engine is offline); unexplained or suspicious code; corrupted, duplicated or conflicting files or git state; the guide and the code disagreeing in a way that suggests lost work; anything that would need a destructive command.
+    * Decisions that belong to the owner (OWNER items: Frame contract or DSP-number changes, audio topology, new features, restructuring, removals) are collected in the report. Nobody stops the loop to ask.
 
 ## 6. Master Roadmap & Backlog for Autonomous Agents
 
@@ -353,9 +366,11 @@ Phase P turns the baseline into an engine. Do Tasks P.1 to P.3 **before** Phase 
 
 ### Phase 3: Advanced AI Capabilities
 
-- [ ] **Task 3.1: AI-Generated Canvas Shader Effects**
+> **Future, LOW priority, local only.** Nothing in this phase uses a network. Do not start it before Phase P and Phase 1 are done and the owner asks.
 
-  * *Objective:* Request canvas overlay blend modes and glow intensities tailored to audio characteristics.
+- [ ] **Task 3.1: Local Canvas Effects (optional local AI later)**
+
+  * *Objective:* Audio-driven canvas effects (blend modes, glow intensity, hue) computed **locally** from Frame data such as loudness, spectral centroid and onset density, using plain rules. Later, an optional AI that runs on the owner's machine (no network) may suggest the same parameters. The engine must work fully without it.
 
 ### Phase 4: Persistence & Exporting
 
@@ -403,6 +418,10 @@ DotsEngine is four layers. Only layers 2 and 3 are the "engine" and must be port
 3. Audio capture differs per host. See Section 12 for the capture models and which hosts they fit.
 4. Timing is driven by audio time (sample count), not by any host clock. Hosts that tick slower than the Frame rate (for example a 20 ticks per second game loop) read the latest Frame or interpolate between two Frames using `t`. They must not poll the engine at tick rate.
 5. The core must run with no network access.
+
+### Addition: What an Output Can Be
+
+An output is anything that consumes Frames: the built-in Canvas renderer, a waveform display, another 2D or 3D renderer, a video renderer or capture, an exported data file (Task P.4) that a separate tool turns into video. Each band's values are independent, so every separated part can drive its own visual, wave or object. Adding an output is an adapter, never a core change (Section 12).
 
 ## 9. Frame Contract (engine output)
 
@@ -484,6 +503,8 @@ where $\tau_{\text{env}} = \max(\text{ENV\_TAU\_MIN\_MS}/1000,\ \text{ENV\_TAU\_
 * `engine.process(left, right_or_null)`: consumes one block (typically 128 samples; any length must work) and advances audio time by the block length.
 * `engine.nextFrame() -> Frame | null`: returns a Frame whenever a Frame time has been reached (call repeatedly until `null`).
 * `engine.setBandCount(n)`, `engine.reset()`.
+
+> **Revision note 10.2: `config` argument.** `create(sampleRate, config)` receives every constant the core uses (Directive 12). The core has no defaults hidden inside its own code: the host (or a shared `defaultConfig()` helper outside the CORE section) supplies them. For `FMAX`, the host computes $\min(16000,\ 0.45 \times \text{sampleRate})$ and passes the number.
 
 **10.8 Porting rules.** Ports must reproduce 10.1 to 10.6. Floating-point differences are acceptable within the conformance tolerances (Section 14). Ports may add host optimizations (SIMD, fixed point) only if conformance still passes.
 
@@ -631,17 +652,18 @@ The building AI appends one entry per work session. Do not edit earlier entries.
 | ----- | ----- | ----- | ----- |
 | (initial) | Guide author | Guide created | n/a |
 | 2026-10-30 | AI assistant (owner-requested review) | Fixed ms/seconds units (Sections 4, 9, 10.5), precedence rule, Section 3 superseded text, Revision note 3.2 variable, FMIN to 20 Hz, Task 2.2 smoothing (Section 11 only), constants (ONSET_PULSE_MS, BAND_PALETTE), 10.2 coefficients, S3 to S5 envelope time, duplicate Phase 2 note numbers, Task 3.2 to 3.1, Section 6 checkboxes, added Contents | n/a (guide edit only) |
+| 2026-10-30 | AI assistant (owner-requested edit) | New intro sentence (Revision note 0.1 resolved); network AI marked out of scope with a future LOW-priority local-only option (Section 0, Task 3.1); added the owner's output goal (Section 0, Section 8 addition); Directive 5 rewritten (comment out instead of stopping; removal needs the owner); added Directive 12 (config passthrough) and Directive 13 (review loop, holds, delicate findings, Purger suggestion); Section 18 steps 2, 4, 7, 8 aligned with the loop. Needs owner: none. Docs only, not run | n/a |
 
 ## 18. Hand-off Instructions for the Building AI
 
-You are building **DotsEngine** from this guide alone. The owner cannot answer questions during the build. Follow these steps:
+You are the Reviewer or the Implementer in the DotsEngine workflow (Directive 13). The Reviewer plans, the Implementer builds only what was planned, and they hand work back and forth. The owner is not asked mid-task. Follow these steps:
 
 1. Read this entire file before writing code. Follow the precedence rules in Section 0.
-2. Build **Task 0.1** first. Then Tasks P.1 to P.3. Stop there unless the owner asks for more. Do not start later phases.
+2. Plan and then build **Task 0.1** first (the Reviewer plans, the Implementer builds). Then Tasks P.1 to P.3, each planned first. Stop there unless the owner asks for more. Do not start later phases.
 3. Output a single file named `dotsengine.html` in the same folder as this guide. No other `.js` or `.css` files (Directive 1).
-4. Obey Directive 5: **never delete or overwrite anything without the owner's explicit authorization each time.** If `dotsengine.html` already exists, save your build under a new name (for example `dotsengine_2.html`) and tell the owner.
+4. Obey Directive 5: never delete or overwrite anything on your own. If something seems to need removal, comment it out as a HOLD block, report it, and let the Reviewer investigate. If `dotsengine.html` already exists, save your build under a new name (for example `dotsengine_2.html`) and tell the owner.
 5. Obey Directive 4 strictly in the CORE section, because portability depends on it.
 6. Run the self-test, the leakage test and the parity test, and the manual checks in Section 14. If you cannot run a browser, say so and list exactly which checks remain untested.
-7. Tick the finished checkboxes in Section 6 and add a changelog entry in Section 17. Edit nothing else in this guide.
-8. If something is ambiguous, choose the simplest option that satisfies the directives, state your assumption in your report, and continue. Ask the owner only when an action would be destructive or a requirement truly cannot be met.
+7. Tick the finished checkboxes in Section 6 and add a changelog entry in Section 17. Mechanical guide fixes planned by the Reviewer may also be applied; semantic changes to the guide need the owner.
+8. If something is ambiguous or new (not in the plan), do not decide it yourself: record it as a NEW item (or a HOLD, see Directive 13) and hand it back to the Reviewer. Do not ask the owner mid-task; list OWNER decisions in the final report. For anything very delicate, say `Suggest running the Purger agent: <reason>` and leave that area untouched.
 9. Final report: what was built, which acceptance criteria passed or failed (with measured leakage values), known issues, and the suggested next task.

@@ -4,9 +4,9 @@ Before planning or editing code, read `dotsengine_portable_engine_guide.md` at t
 
 ## Project at a glance
 
-- DotsEngine: a portable multi-band audio analysis engine. The owner's goal: show music by splitting it automatically into frequency bands that stand in for instruments (low = kick and bass, mid = voice, guitars, keys, high = hats and cymbals), draw each band as its own part, let the parts blend into one picture, and let the owner manipulate each part at will. It must run offline and be portable to other hosts later.
+- DotsEngine: a portable multi-band audio analysis engine. The owner's goal: show music by splitting it automatically into frequency bands that stand in for instruments (low = kick and bass, mid = voice, guitars, keys, high = hats and cymbals), keep each separated part independent, and let the owner take whatever the separation produces and drive anything with it: visuals, waves, 2D or 3D scenes, or any output that can become video. The browser renderer is only the first output. It must run offline and be portable to other hosts later.
 - First host: one standalone file, `dotsengine.html` (HTML, inline CSS and JS, Web Audio, Canvas 2D). No build step, no npm, no server. The portable core is plain host-independent JavaScript in the CORE section (guide Directive 4).
-- Out of scope: Gemini or any network AI. The engine runs with zero network access. The only allowed external loads are the CDN assets named in the guide (Tailwind, Inter font), and the page must stay usable if they fail.
+- Network AI is out of scope (no Gemini, nothing online). A future, LOW-priority option is AI that runs locally on the owner's machine; it is never required. The engine runs with zero network access. The only allowed external loads are the CDN assets named in the guide (Tailwind, Inter font), and the page must stay usable if they fail.
 - Status lives in the guide: roadmap checkboxes (Section 6) and the changelog (Section 17). The code can be ahead of the guide: inspect before editing.
 - There are no scripts, tests or linters. Verification is the owner opening the HTML in a browser and running the built-in self-test (guide Section 14).
 
@@ -21,17 +21,20 @@ Before planning or editing code, read `dotsengine_portable_engine_guide.md` at t
 - Single file: no external `.js` or `.css` files and no new external script or style loads (guide Directive 1).
 - Never put secrets, API keys or machine-specific absolute paths in files. User audio is never uploaded anywhere.
 
-## Autonomy policy (owner rule, highest priority)
+## Workflow policy (owner rule, highest priority)
 
-The Reviewer finds problems, the Implementer fixes them, and nobody stops to ask in between. Asking again is wasted time.
+The loop is Reviewer -> Implementer -> Reviewer -> ... The owner is not asked in between.
 
-- **AUTO changes: do them without asking.** Bug fixes, formula or unit mistakes versus the guide, missing guards and validation, missing error messages from guide Section 15, leaks (listeners, audio nodes, object URLs), per-frame allocations in hot paths, violations of a guide Directive, small refactors inside a function that keep behavior, comments, and mechanical guide fixes (typos, numbering, unit consistency, broken links).
-- **OWNER changes: do not do them and do not interrupt the task.** Finish all AUTO work, then list each OWNER item in the final report with the decision needed and a recommended option. OWNER changes are defined in skill `dotsengine-workflow`. A direct owner request for such a change in the current request authorizes exactly that change.
-- **Deletion needs the owner's authorization in the current request, every time.** Never delete, move or rename files, functions, features, constants, UI controls, tests, guide text, checkboxes or changelog rows on your own judgment, even when removal is clearly best. Do not stop to ask: leave it, tag it `[REMOVAL CANDIDATE]` with path and reason in the report, and continue with everything else. Rewriting lines inside code you are fixing is allowed.
+- **The Reviewer plans.** It reads, finds, proves and writes the plan (`P-` steps and `R-` findings), classifying each AUTO or OWNER. It never edits and never runs anything.
+- **The Implementer implements only what a Reviewer plan lists**, or an exact small change the owner names in the current request. It adds nothing on its own judgment, not even obvious improvements; those become NEW items.
+- **New or unexpected things go back to the Reviewer.** The Implementer does not decide them. If the thing can be disabled safely, it comments it out as a HOLD block (`// [HOLD H-001] reason` ... `// [/HOLD H-001]`); otherwise it leaves it untouched and records a NEW item. It finishes the unaffected plan steps, then hands the holds back. The Reviewer investigates (restore, keep disabled, fix, or removal candidate), plans the next step, and the Implementer runs again. After 3 rounds on the same item, it goes in the owner report.
+- **Very delicate findings** (secrets or personal data, any network call or data sent anywhere, suspicious or unexplained code, corrupted or conflicting files or git state, signs of lost work, anything needing a destructive command): leave that area untouched and say `Suggest running the Purger agent: <one-line reason>`.
+- **AUTO items** are planned work the Implementer may implement without asking: bugs, unit and formula mistakes versus the guide, missing guards and the Section 15 messages, leaks, per-frame allocations, Directive violations, mechanical guide fixes. **OWNER items** need the owner first: Frame contract or core API changes, DSP algorithm or default-number changes, audio topology, new features or render modes, new files or dependencies, restructuring, semantic guide edits, any removal. They are listed in the report with a recommended option; nobody stops to ask. A direct owner request for an OWNER change in the current message authorizes exactly that change.
+- **Deletion needs the owner's authorization in the current request, every time.** Nobody deletes, moves or renames files, functions, features, constants, UI controls, tests, guide text, checkboxes or changelog rows on their own judgment. Comment out as a HOLD instead, and list it as `[REMOVAL CANDIDATE]`. Removing a commented-out block also needs the owner. Rewriting lines inside a planned fix is allowed.
 
 ## Token and scope policy (owner rule)
 
-- **Run nothing on your own.** No browser, servers, scripts, installs or builds. Read-only `git status` and `git diff --stat` are fine. The owner opens the file and runs the self-test.
+- **Run nothing on your own.** No browser, servers, scripts, installs or builds. Read-only `git status` and `git diff --stat` are fine. The owner opens the file and runs the self-test. The Purger is the one exception: it may run the read-only observation commands listed in its definition (no builds, no servers, no writes).
 - **Never install anything and never add a dependency or a CDN script on your own.** If something seems needed, report one line: what, why, exact version, and the source.
 - **No extra features.** New features, controls, render modes and effects are OWNER changes. Mention a useful idea in one line.
 - Navigate the big single file by its banner comments (`// ===== N. NAME =====`): grep the banners, then read only the needed line range. Do not re-read files you just edited. Do not view images.

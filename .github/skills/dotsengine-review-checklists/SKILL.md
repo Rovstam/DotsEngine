@@ -37,6 +37,9 @@ External `.js` or `.css`; extra CDN scripts; any `fetch`, `XMLHttpRequest`, `Web
 ## Self-tests and numbers (guide Section 14)
 Leakage test measured on the default bands as worst pair; reported values consistent with the stated method; parity test using a per-sample reference meter; reference signals exactly as specified (seeded noise, `t` since burst onset); tolerances applied as written; failures shown, not hidden.
 
+## Plan adherence and holds
+Changes outside the Reviewer's plan (a quiet cleanup, an extra feature, a rename); a HOLD block that leaves the page unable to load, is syntactically broken, or is still called by live code; a HOLD with no id or no reason; holds open longer than 3 rounds; deleted code that should have been commented out; delicate findings (secrets, network calls, suspicious code, corrupted or conflicting state) that were edited instead of reported with a Purger suggestion.
+
 ## Other
 Anything that would need deletion: `[REMOVAL CANDIDATE]`, never delete. Command-only checks (open the page, run the self-test): evidence gaps for the owner.
 

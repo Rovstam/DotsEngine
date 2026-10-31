@@ -6,7 +6,7 @@ description: "Use when DotsEngine work touches network access, external scripts 
 # DotsEngine Offline, Privacy and Licensing Guardrails
 
 ## Offline by design
-- The engine (core, mapping, renderer, exports) works with zero network access. Gemini and any network AI are out of scope for the whole project.
+- The engine (core, mapping, renderer, exports) works with zero network access. Network AI (Gemini or any other) is out of scope. A future, LOW-priority option is AI that runs locally on the owner's machine; it is never required, never networked, and adding it is an OWNER change.
 - Allowed external loads: only the CDN assets the guide names (Tailwind styles, Inter font). The page must stay fully usable if they fail (no layout that depends only on them, system-font fallback). Adding any other script, style, font, image or request is an OWNER change; never add one yourself.
 - No `fetch`, `XMLHttpRequest`, beacons, analytics or telemetry. The one allowed network feature is the optional WebSocket sender of Task P.6: default off, only to an address the owner types, sends Frames only, never audio.
 
