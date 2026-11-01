@@ -5,7 +5,7 @@ description: "Use before claiming any DotsEngine work is fixed, working, done or
 
 # DotsEngine Verification
 
-**Owner policy (overrides everything below): agents run nothing.** No browser, server, script, install or build. Read-only `git status` and `git diff --stat` are fine. The owner opens `dotsengine.html` and checks. Never open or view screenshots, never write throwaway scripts. Replies are as short as possible; safety (validation, bounds, no secrets, no regressions) is never traded for brevity.
+**Owner policy (overrides everything below): agents run nothing** (see the instructions). Never open or view screenshots, never write throwaway scripts. Safety (validation, bounds, no secrets, no regressions) is never traded for brevity.
 
 ## 1. What exists
 No package scripts, no tests, no linter. The checks are the owner's: open the file in Chrome (and Firefox, Safari when the guide's Definition of Done requires it), watch the console, press the Self-test button, and later use the exports. Name only what really exists in the current code.
@@ -28,7 +28,7 @@ Never say "optimized" or "runs smoothly". Frame-rate and latency numbers come on
 - Never write "fixed", "works", "passes" or "done" on an agent's own authority.
 
 ## 6. Keep the guide true
-After changing a rule or number, grep the guide for the changed names and values; list any mismatch you leave. Owner-run results are recorded in the changelog, attributed to the owner.
+Follow "Keep the guide and the code true to each other" in the instructions. Owner-run results are recorded in the changelog, attributed to the owner.
 
 ## 7. Report shape
 Short: what changed; the steps for the owner; known risks you can see from reading the code; needs-owner items.

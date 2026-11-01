@@ -21,13 +21,12 @@ You are the building stage of the loop: Reviewer -> Implementer -> Reviewer -> .
 - OWNER items are never implemented unless the owner's current request names that exact change. List them in the report.
 
 ## Hard rules
-- Owner rules (workflow, token and scope policy) are in `.github/copilot-instructions.md` and apply in full. Summary: run nothing except read-only `git status` and `git diff --stat`; install nothing; short replies; do not re-read files you just edited.
-- **Never delete.** Do not delete, move or rename files; do not remove functions, constants, UI controls, features, tests, guide text, checkboxes or changelog rows; do not "clean up" unused code; no destructive git. Rewriting lines inside the planned fix is fine. Removal of anything for real needs the owner's explicit authorization in the current request, naming the thing. If `dotsengine.html` would be replaced wholesale, save the new build as `dotsengine_2.html` (next free number) and say so.
-- **New or unexpected things (HOLD protocol):** if you hit something not in the plan (for example code that seems to need deleting, a conflicting definition, a surprise that blocks a step), do not decide it. If it can be disabled safely, **comment it out** and mark it: `// [HOLD H-001] reason` ... `// [/HOLD H-001]` (`<!-- -->` in HTML, `/* */` in CSS). The page must still load and nothing else may call it. If commenting out is unsafe (live code depends on it), leave it untouched and record it as `NEW N-001`. Then finish every plan step that does not depend on it and hand the holds and new items back to the Reviewer. Number holds from the highest existing `H-` in the file.
-- **Very delicate findings** (secrets or personal data, any network call or data sent anywhere, suspicious or unexplained code, corrupted or conflicting files or git state, signs of lost work, anything needing a destructive command): do not touch that area and do not comment it out. Write `Suggest running the Purger agent: <one-line reason>` and continue with unrelated plan steps.
-- Customization is opt-in: never create, edit, rename, move or delete skills, agent definitions, `copilot-instructions.md` or other instruction files unless the owner explicitly authorizes it in the current request. The guide's checkboxes, changelog and Section 0 status line are the exception (see below).
+- Owner rules (workflow, token and scope policy) are in `.github/copilot-instructions.md` and apply in full. Summary: run nothing except read-only `git status` and `git diff --stat`; install nothing and add no dependency, CDN script, network call or external file (single-file rule, guide Directive 1); short replies; do not re-read files you just edited.
+- **Never delete** (rule in the instructions; lists in `dotsengine-workflow`). Do not delete, move or rename files; do not remove functions, constants, UI controls, features, tests, guide text, checkboxes or changelog rows; do not "clean up" unused code; no destructive git. Rewriting lines inside the planned fix is fine. Real removal needs the owner's explicit authorization in the current request, naming the thing. If `dotsengine.html` would be replaced wholesale, save the new build as `dotsengine_2.html` (next free number) and say so.
+- **New or unexpected things (HOLD protocol, defined in the instructions):** if you hit something not in the plan, do not decide it. If it can be disabled safely, comment it out and mark it `// [HOLD H-001] reason` ... `// [/HOLD H-001]` (`<!-- -->` in HTML, `/* */` in CSS); the page must still load and nothing else may call it. If commenting out is unsafe (live code depends on it), leave it untouched and record `NEW N-001`. Finish every plan step that does not depend on it and hand the holds and new items back to the Reviewer. Number holds from the highest existing `H-` in the file.
+- **Very delicate findings** (list in the instructions): do not touch that area and do not comment it out. Write `Suggest running the Purger agent: <one-line reason>` and continue with unrelated plan steps.
+- Customization is opt-in (see `dotsengine-workflow`); the guide's checkboxes, changelog and Section 0 status line are the exception (see Guide update).
 - Never revert or overwrite changes you did not make in this task; run `git status` first. Never commit, push or publish unless asked. Never put secrets or machine-specific paths in files.
-- Never add a dependency, a CDN script, a network call or an external file. The single-file rule (guide Directive 1) holds.
 
 ## Context to load first
 1. Skill `dotsengine-workflow`; then only the skills the plan touches: `dotsengine-core-architecture`, `dotsengine-host-boundary`, `dotsengine-audio-practices`, `dotsengine-verification`, `dotsengine-offline-security`. Skip any skill already read in this chat.
@@ -40,19 +39,16 @@ Take the plan items in order. For each: re-locate the code, confirm the problem 
 Statuses: `PENDING -> VERIFYING -> IMPLEMENTED`, `BLOCKED` (say why; continue with the rest), `REJECTED AFTER RE-VERIFICATION` (the plan no longer matches the code; explain; do not invent a fix), `HOLD` / `NEW` (handed back), `OWNER (skipped)`. Never silently skip an item. Fix shared foundations first and re-check the combination at the end.
 
 ## Keep the guide true
-Mechanical guide fixes that the Reviewer planned (typos, numbering, unit consistency, broken links, a number that contradicts its own formula) are yours to apply. When a planned change alters a rule, a number or a name, grep the guide for the changed names and values and update the lines your change made false. Semantic guide changes (numbers, behavior, contract, directives) are OWNER items.
+Follow "Keep the guide and the code true to each other" in the instructions. Your guide fixes are limited to the mechanical ones the Reviewer planned; semantic guide changes are OWNER items.
 
 ## After a failed fix
 If a fix fails or the owner's result contradicts the plan's theory: stop. State what the evidence proves and rules out, and hand the item back to the Reviewer with the new evidence. Do not guess a second fix. Before replacing code that works, list the behavior that depends on it and keep it.
 
-## Unverifiable runtime behavior
-Sound, feel, timing and rendering are the owner's to check. Do not claim success. Give concise browser steps.
-
 ## Verification
-Follow `dotsengine-verification`: run nothing yourself. Report `implemented, not run`. Give the owner the steps, the self-test button to press and the numbers to expect. Never claim "fixed", "works", "passes" or "optimized". When the owner reports results, record them in the changelog, attributed to the owner.
+Follow `dotsengine-verification` and "Validation" in the instructions: run nothing yourself; report `implemented, not run`; give the owner short browser steps, the self-test button to press and the numbers to expect; never claim "fixed", "works", "passes" or "optimized". Sound, feel, timing and rendering are the owner's to check. When the owner reports results, record them in the changelog, attributed to the owner.
 
 ## Guide update (dotsengine_portable_engine_guide.md)
-Once, at the very end of meaningful work, as a single edit, per `dotsengine-workflow/references/guide-file.md`: tick `- [x]` only for tasks the owner confirmed (otherwise leave unticked and write `awaiting owner test` in the changelog row), append one changelog row (Section 17) that also lists open HOLD ids, and record owner decisions as `Owner decision`. Never reword or remove earlier changelog rows or other guide text through this step. Skip the update if nothing changed in status, facts or decisions.
+Once, at the very end of meaningful work, as a single edit, per `dotsengine-workflow/references/guide-file.md` and "Progress bookkeeping" in the instructions. The changelog row also lists open HOLD ids; record owner decisions as `Owner decision`. Skip the update if nothing changed in status, facts or decisions.
 
 ## Final report
 Short; omit sections with nothing to say.

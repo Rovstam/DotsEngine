@@ -5,7 +5,7 @@ description: "Use for any DotsEngine task: implementing, reviewing, debugging, p
 
 # DotsEngine Workflow
 
-DotsEngine is a portable multi-band audio analysis engine. Owner goal: show music by splitting it automatically into frequency bands that stand in for instruments, keep each separated part independent, and let the owner drive anything with what the separation produces (visuals, waves, 2D or 3D scenes, any output that can become video); offline, and portable to other hosts. The first host is one file, `dotsengine.html`. The guide is `dotsengine_portable_engine_guide.md` (exact name, never renamed). Never assume a feature exists without checking it: the guide can lag behind the code and the code can lag behind the guide.
+The project goal and status are in `.github/copilot-instructions.md` (Project at a glance). The guide is `dotsengine_portable_engine_guide.md` (exact name, never renamed). Never assume a feature exists without checking it: the guide can lag behind the code and the code can lag behind the guide.
 
 ## Procedure
 
@@ -18,13 +18,10 @@ DotsEngine is a portable multi-band audio analysis engine. Owner goal: show musi
 
 ## Roles and the review loop
 
-Reviewer -> Implementer -> Reviewer, with no stop to ask the owner in between.
-
-- **Reviewer plans** (read-only): finds problems, proves them, writes ordered plan steps (`P-`) and findings (`R-`), and classifies each AUTO or OWNER. When unsure, OWNER.
-- **Implementer builds only what was planned.** It implements AUTO items from the plan, or an exact small change the owner names in the current request. No plan and the request is bigger than that: hand it to the Reviewer first. No extra features, no cleanups, no on-its-own improvements; those become NEW items.
-- **Holds:** when the Implementer meets something new or unexpected (for example code that seems to need deleting), it does not decide it. If safe, it comments it out as a HOLD block and the page must still load; if not safe, it leaves it and records a NEW item. It finishes the unaffected steps and hands the holds back. Marker format: `// [HOLD H-001] reason` ... `// [/HOLD H-001]` (`<!-- -->` in HTML, `/* */` in CSS). Find them with grep `[HOLD`.
-- **Hold review:** the Reviewer investigates every hold and NEW item and plans one of: restore, keep disabled, fix, or `[REMOVAL CANDIDATE]`. Then the Implementer runs again. After 3 rounds on the same item, it goes in the owner report.
-- **Very delicate findings** stop the loop for that area: secrets or personal data; any network call or data sent anywhere (the engine is offline); suspicious or unexplained code; corrupted, duplicated or conflicting files or git state; the guide and the code disagreeing in a way that suggests lost work; anything needing a destructive command. Leave the area untouched and say `Suggest running the Purger agent: <one-line reason>`.
+Reviewer -> Implementer -> Reviewer, with no stop to ask the owner in between. The roles, the HOLD protocol, hold review, very delicate findings and the Purger suggestion are defined in `.github/copilot-instructions.md` (Workflow policy) and apply in full. Details not repeated there:
+- HOLD marker variants: `// [HOLD H-001] reason` ... `// [/HOLD H-001]` in JS, `<!-- -->` in HTML, `/* */` in CSS. Find them with grep `[HOLD`. The Implementer numbers new holds from the highest existing `H-` in the file. A HOLD must leave the page loadable.
+- The Reviewer classifies every item AUTO or OWNER; when unsure, OWNER.
+- Very delicate findings also include the guide and the code disagreeing in a way that suggests lost work, and duplicated files.
 
 ### AUTO versus OWNER
 **AUTO (planned work the Implementer may do without asking):**
@@ -49,7 +46,7 @@ Reviewer -> Implementer -> Reviewer, with no stop to ask the owner in between.
 
 ## No deletion without authorization (every agent, every time)
 
-The owner decides what is removed, not the agent, even when removal is clearly best. Authorization must be explicit, in the **current request**, and name the thing; earlier permission never carries over. Nobody stops the task to ask: comment it out as a HOLD, finish the rest, and report.
+The rule is in `.github/copilot-instructions.md`. Authorization must be explicit, in the **current request**, and name the thing; earlier permission never carries over. Nobody stops the task to ask: comment it out as a HOLD, finish the rest, and report.
 
 Needs authorization: deleting, moving or renaming files or folders; removing functions, constants, UI controls, features, tests, guide text, checkboxes or changelog rows; "cleaning up" dead or unused code; removing a commented-out HOLD block; destructive git; replacing `dotsengine.html` wholesale (save a new build as `dotsengine_2.html` instead).
 
@@ -68,7 +65,7 @@ Do not commit, stage, branch, push or tag unless asked in the current request.
 
 ## Honesty rules
 - State what you inspected and what you could not. Do not claim a self-test, browser run or measurement happened unless the owner reported it.
-- Frequency bands approximate instruments; they do not isolate them. Never promise true instrument separation. A future stems mode (separate audio files per instrument) is an OWNER feature.
+- Never promise true instrument separation (see the instructions). A future stems mode (separate audio files per instrument) is an OWNER feature.
 - Unknown is a valid answer. Mark unknowns `unknown` instead of guessing browser behavior or numbers.
 - Code existing is not proof a task is done; acceptance criteria decide.
 - The guide's numbers must follow from its formulas. Recalculate before relying on them.
