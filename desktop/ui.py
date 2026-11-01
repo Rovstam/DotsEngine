@@ -1,0 +1,489 @@
+"""Main window, settings dialog and the background loader."""
+import json
+import logging
+import time
+import traceback
+from pathlib import Path
+
+from PySide6.QtCore import QThread, QTimer, Qt, Signal
+from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+                               QHBoxLayout, QLabel, QMainWindow, QProgressBar, QPushButton,
+                               QSlider, QSpinBox, QStyle, QVBoxLayout, QWidget)
+
+import cache
+import config
+import db
+import scan
+from player import Player
+from scope import ScopeGrid
+
+log = logging.getLogger("dotsengine.ui")
+
+DEFAULT_SETTINGS = {
+    "scope_columns": config.SCOPE_COLUMNS_DEFAULT,
+    "scope_window_ms": config.SCOPE_WINDOW_MS_DEFAULT,
+    "scope_center": config.SCOPE_CENTER_DEFAULT,
+    "scope_line_colors": config.SCOPE_COLORS_DEFAULT,
+}
+
+
+def load_settings():
+    try:
+        raw = json.loads(config.SETTINGS_PATH.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return dict(DEFAULT_SETTINGS)
+    except (OSError, ValueError):
+        log.exception("settings file unreadable, using defaults: %s", config.SETTINGS_PATH)
+        return dict(DEFAULT_SETTINGS)
+    try:
+        return {
+            "scope_columns": min(max(int(raw.get("scope_columns", DEFAULT_SETTINGS["scope_columns"])),
+                                     config.SCOPE_COLUMNS_MIN), config.SCOPE_COLUMNS_MAX),
+            "scope_window_ms": min(max(int(raw.get("scope_window_ms", DEFAULT_SETTINGS["scope_window_ms"])),
+                                       config.SCOPE_WINDOW_MS_MIN), config.SCOPE_WINDOW_MS_MAX),
+            "scope_center": bool(raw.get("scope_center", DEFAULT_SETTINGS["scope_center"])),
+            "scope_line_colors": bool(raw.get("scope_line_colors", DEFAULT_SETTINGS["scope_line_colors"])),
+        }
+    except (TypeError, ValueError, AttributeError):
+        log.exception("settings file has invalid values, using defaults: %s", config.SETTINGS_PATH)
+        return dict(DEFAULT_SETTINGS)
+
+
+def save_settings(settings):
+    config.SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    config.SETTINGS_PATH.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+
+
+def _fmt_time(frames, sr):
+    seconds = int(frames / sr) if sr else 0
+    return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+
+class LoadThread(QThread):
+    """Hashes the file and either loads its cached stems or reports that a scan is needed."""
+    result = Signal(object)
+
+    def __init__(self, path, sha=None):
+        super().__init__()
+        self.path = str(path)
+        self.sha = sha
+
+    def run(self):
+        try:
+            sha = self.sha or cache.file_sha256(self.path)
+            if cache.is_complete(sha):
+                self.result.emit(("cached", cache.load_song(sha, self.path)))
+            else:
+                self.result.emit(("scan", (sha, cache.source_duration(self.path))))
+        except Exception:
+            self.result.emit(("error", traceback.format_exc()))
+
+
+class ClickSlider(QSlider):
+    """Horizontal slider that jumps to the clicked position."""
+    clicked_value = Signal(int)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.width() > 0:
+            value = QStyle.sliderValueFromPosition(self.minimum(), self.maximum(),
+                                                   int(event.position().x()), self.width())
+            self.setValue(value)
+            self.clicked_value.emit(value)
+        super().mousePressEvent(event)
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, settings, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Scope settings")
+        form = QFormLayout(self)
+        self.columns = QSpinBox()
+        self.columns.setRange(config.SCOPE_COLUMNS_MIN, config.SCOPE_COLUMNS_MAX)
+        self.columns.setValue(settings["scope_columns"])
+        self.window_ms = QSpinBox()
+        self.window_ms.setRange(config.SCOPE_WINDOW_MS_MIN, config.SCOPE_WINDOW_MS_MAX)
+        self.window_ms.setSuffix(" ms")
+        self.window_ms.setValue(settings["scope_window_ms"])
+        self.center = QCheckBox("Center waveform on one cycle boundary")
+        self.center.setChecked(settings["scope_center"])
+        self.colors = QCheckBox("Per-stem line colors")
+        self.colors.setChecked(settings["scope_line_colors"])
+        form.addRow("Grid columns", self.columns)
+        form.addRow("Window length", self.window_ms)
+        form.addRow("", self.center)
+        form.addRow("", self.colors)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def values(self):
+        return {
+            "scope_columns": self.columns.value(),
+            "scope_window_ms": self.window_ms.value(),
+            "scope_center": self.center.isChecked(),
+            "scope_line_colors": self.colors.isChecked(),
+        }
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(config.APP_NAME)
+        self.resize(1280, 780)
+        self.setAcceptDrops(True)
+        self.settings = load_settings()
+        self.song = None
+        self.player = None
+        self.job = None
+        self._loader = None
+        self._busy = False
+        self._mute = [False] * len(config.STEM_NAMES)
+        self._solo = [False] * len(config.STEM_NAMES)
+        self._last_tick = time.perf_counter()
+        self._build_ui()
+        self._init_db()
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000 // config.SCOPE_FPS)
+        self._timer.timeout.connect(self._on_tick)
+        self._timer.start()
+
+    def _build_ui(self):
+        central = QWidget()
+        self.setCentralWidget(central)
+        root = QVBoxLayout(central)
+
+        top = QHBoxLayout()
+        self.open_btn = self._button("Open file...", self.open_dialog)
+        self.play_btn = self._button("Play", self.toggle_play)
+        self.settings_btn = self._button("Settings...", self.open_settings)
+        self.title_label = QLabel("No song loaded")
+        self.title_label.setStyleSheet("font-weight: bold;")
+        self.time_label = QLabel("00:00 / 00:00")
+        for w in (self.open_btn, self.play_btn, self.settings_btn):
+            top.addWidget(w)
+        top.addStretch(1)
+        top.addWidget(self.title_label)
+        top.addStretch(1)
+        top.addWidget(self.time_label)
+        root.addLayout(top)
+
+        scan_row = QHBoxLayout()
+        self.scan_label = QLabel()
+        self.scan_bar = QProgressBar()
+        self.scan_bar.setRange(0, 1000)
+        self.cancel_btn = self._button("Cancel scan", self.cancel_scan)
+        scan_row.addWidget(self.scan_label, 1)
+        scan_row.addWidget(self.scan_bar, 2)
+        scan_row.addWidget(self.cancel_btn)
+        root.addLayout(scan_row)
+        self._set_scan_visible(False)
+
+        self.scope = ScopeGrid()
+        self.scope.set_settings(self.settings["scope_columns"], self.settings["scope_window_ms"],
+                                self.settings["scope_center"], self.settings["scope_line_colors"])
+        root.addWidget(self.scope, 1)
+
+        stem_row = QHBoxLayout()
+        self._mute_btns = []
+        self._solo_btns = []
+        for i, name in enumerate(config.STEM_NAMES):
+            stem_row.addWidget(QLabel(f"{i + 1} {name}"))
+            mute = self._button("M", None, checkable=True)
+            mute.setToolTip(f"Mute {name} (key {i + 1})")
+            mute.toggled.connect(lambda on, idx=i: self._on_mute(idx, on))
+            solo = self._button("S", None, checkable=True)
+            solo.setToolTip(f"Solo {name} (key Shift+{i + 1})")
+            solo.toggled.connect(lambda on, idx=i: self._on_solo(idx, on))
+            self._mute_btns.append(mute)
+            self._solo_btns.append(solo)
+            stem_row.addWidget(mute)
+            stem_row.addWidget(solo)
+            stem_row.addSpacing(16)
+        stem_row.addStretch(1)
+        root.addLayout(stem_row)
+
+        seek_row = QHBoxLayout()
+        self.seek = ClickSlider(Qt.Orientation.Horizontal)
+        self.seek.setRange(0, config.SEEK_STEPS)
+        self.seek.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.seek.sliderMoved.connect(self._seek_slider)
+        self.seek.clicked_value.connect(self._seek_slider)
+        seek_row.addWidget(self.seek, 1)
+        seek_row.addWidget(QLabel("Volume"))
+        self.volume = QSlider(Qt.Orientation.Horizontal)
+        self.volume.setRange(0, 100)
+        self.volume.setValue(round(config.VOLUME_DEFAULT * 100))
+        self.volume.setFixedWidth(160)
+        self.volume.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.volume.valueChanged.connect(self._set_volume)
+        seek_row.addWidget(self.volume)
+        root.addLayout(seek_row)
+
+        self.status = self.statusBar()
+        self.status.showMessage("Open a music file (button, or drag it here).")
+
+    def _button(self, text, slot, checkable=False):
+        btn = QPushButton(text)
+        btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn.setCheckable(checkable)
+        if slot is not None:
+            btn.clicked.connect(slot)
+        return btn
+
+    def _init_db(self):
+        try:
+            db.init_db()
+        except Exception as exc:
+            log.exception("database initialisation failed")
+            self.status.showMessage(f"Database unavailable: {exc}")
+
+    def _set_scan_visible(self, visible):
+        self.scan_label.setVisible(visible)
+        self.scan_bar.setVisible(visible)
+        self.cancel_btn.setVisible(visible)
+
+    # ----- opening songs -------------------------------------------------
+
+    def open_dialog(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Open music file", "", config.AUDIO_FILTER)
+        if path:
+            self.open_path(path)
+
+    def open_path(self, path):
+        path = Path(path)
+        if self._busy or self.job is not None:
+            self.status.showMessage("Busy: wait for the current load or scan, or cancel the scan.")
+            return
+        if not path.is_file():
+            self.status.showMessage(f"File not found: {path}")
+            log.error("open failed, file not found: %s", path)
+            return
+        self._busy = True
+        self.status.showMessage(f"Checking cache for {path.name}...")
+        self._start_loader(path)
+
+    def _start_loader(self, path, sha=None):
+        self._loader = LoadThread(path, sha)
+        self._loader.result.connect(self._on_loaded)
+        self._loader.start()
+
+    def _on_loaded(self, payload):
+        kind, data = payload
+        if kind == "cached":
+            self._busy = False
+            self._set_song(data)
+            self.status.showMessage(f"Loaded from cache (no model run): {data.title}")
+        elif kind == "scan":
+            sha, duration = data
+            self._begin_scan(self._loader.path, sha, duration)
+        else:
+            self._busy = False
+            log.error("could not open file:\n%s", data)
+            self.status.showMessage("Could not open file. Details in dotsengine.log.")
+
+    def _set_song(self, song):
+        if self.player is not None:
+            self.player.close()
+            self.player = None
+        self.song = song
+        try:
+            self.player = Player(song.stereo, song.sr)
+        except Exception as exc:
+            log.exception("audio output failed")
+            self.status.showMessage(f"Audio output failed: {exc}")
+        self.scope.set_song(config.STEM_NAMES, song.mono, song.sr)
+        self.title_label.setText(song.title)
+        self.setWindowTitle(f"{config.APP_NAME} - {song.title}")
+        self.play_btn.setEnabled(self.player is not None)
+        self.seek.setValue(0)
+        self._apply_gains()
+        self._refresh_transport(0)
+
+    # ----- scanning ------------------------------------------------------
+
+    def _begin_scan(self, path, sha, duration):
+        self.job = scan.ScanJob(path, sha, duration)
+        self._set_scan_visible(True)
+        self.scan_bar.setValue(0)
+        try:
+            self.job.start()
+        except Exception as exc:
+            log.exception("could not start scan process")
+            self._fail_scan(f"could not start the scan process: {exc}")
+            return
+        self.status.showMessage(f"Scanning {Path(path).name}. The song plays when the scan finishes.")
+
+    def _poll_scan(self):
+        result = self.job.poll()
+        if result is None:
+            self.scan_label.setText(self.job.progress_text())
+            self.scan_bar.setValue(int(self.job.fraction() * 1000))
+            return
+        kind, payload = result
+        if kind == "done":
+            self._finish_scan(payload)
+        else:
+            self._fail_scan(payload)
+
+    def _finish_scan(self, meta):
+        job = self.job
+        self.job = None
+        self._set_scan_visible(False)
+        job.finish()
+        try:
+            cache.publish(job.temp_dir, job.sha)
+        except Exception as exc:
+            log.exception("could not publish scan result")
+            cache.discard_temp(job.temp_dir)
+            self._busy = False
+            self.status.showMessage(f"Scan result could not be saved: {exc}")
+            return
+        try:
+            db.record_song(job.sha, job.src, meta["title"], meta["duration_s"], meta["model_name"],
+                           meta["scanned_at"], [(name, f"{name}.flac") for name in config.STEM_NAMES])
+        except Exception as exc:
+            log.exception("database write failed after scan")
+            self.status.showMessage(f"Scan saved, but the database write failed: {exc}")
+        log.info("scan finished: %s in %.1f s", job.src, meta["scan_seconds"])
+        self.status.showMessage("Scan finished. Loading stems...")
+        self._start_loader(job.src, job.sha)
+
+    def _fail_scan(self, text):
+        job = self.job
+        self.job = None
+        self._set_scan_visible(False)
+        self._busy = False
+        if job is not None:
+            job.cancel()
+        log.error("scan failed:\n%s", text)
+        first = text.strip().splitlines()[-1] if text.strip() else "unknown error"
+        self.status.showMessage(f"Scan failed: {first}  (details in dotsengine.log)")
+
+    def cancel_scan(self):
+        if self.job is None:
+            return
+        job = self.job
+        self.job = None
+        self._set_scan_visible(False)
+        self._busy = False
+        removed = job.cancel()
+        if removed:
+            self.status.showMessage("Scan cancelled. Its temporary files were removed.")
+        else:
+            self.status.showMessage(f"Scan cancelled, but {job.temp_dir} could not be fully removed.")
+
+    # ----- transport -----------------------------------------------------
+
+    def _on_tick(self):
+        now = time.perf_counter()
+        dt = min(now - self._last_tick, 0.1)
+        self._last_tick = now
+        if self.job is not None:
+            self._poll_scan()
+        if self.player is not None:
+            pos = self.player.position()
+            self.scope.tick(pos, dt)
+            self._refresh_transport(pos)
+            if self.player.consume_ended():
+                self.status.showMessage("End of song.")
+
+    def _refresh_transport(self, pos):
+        if self.player is not None and self.song is not None:
+            self.time_label.setText(f"{_fmt_time(pos, self.song.sr)} / {_fmt_time(self.player.length, self.song.sr)}")
+            if not self.seek.isSliderDown() and self.player.length:
+                self.seek.setValue(pos * config.SEEK_STEPS // self.player.length)
+            self.play_btn.setText("Pause" if self.player.playing else "Play")
+        else:
+            self.time_label.setText("00:00 / 00:00")
+
+    def toggle_play(self):
+        if self.player is None:
+            self.status.showMessage("Open a song first.")
+            return
+        self.player.toggle()
+        self._refresh_transport(self.player.position())
+
+    def _seek_slider(self, value):
+        if self.player is None or not self.player.length:
+            return
+        self.player.seek(value * self.player.length // config.SEEK_STEPS)
+        self._refresh_transport(self.player.position())
+
+    def _set_volume(self, value):
+        if self.player is not None:
+            self.player.set_volume(value / 100.0)
+
+    def _on_mute(self, i, on):
+        self._mute[i] = on
+        self._apply_gains()
+
+    def _on_solo(self, i, on):
+        self._solo[i] = on
+        self._apply_gains()
+
+    def _apply_gains(self):
+        any_solo = any(self._solo)
+        gains = [0.0 if (self._mute[i] or (any_solo and not self._solo[i])) else 1.0
+                 for i in range(len(config.STEM_NAMES))]
+        if self.player is not None:
+            self.player.set_gains(gains)
+
+    # ----- settings, keys, drag and drop, close --------------------------
+
+    def open_settings(self):
+        dialog = SettingsDialog(self.settings, self)
+        if dialog.exec():
+            self.settings = dialog.values()
+            try:
+                save_settings(self.settings)
+            except OSError as exc:
+                log.exception("could not save settings")
+                self.status.showMessage(f"Settings applied, but not saved: {exc}")
+            else:
+                self.status.showMessage("Scope settings saved.")
+            self.scope.set_settings(self.settings["scope_columns"], self.settings["scope_window_ms"],
+                                    self.settings["scope_center"], self.settings["scope_line_colors"])
+
+    def keyPressEvent(self, event):
+        key = int(event.key())
+        text = event.text()
+        shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        if key == int(Qt.Key.Key_Space):
+            self.toggle_play()
+            event.accept()
+            return
+        index, solo = None, False
+        if len(text) == 1 and text in "1234":
+            index = int(text) - 1
+        elif len(text) == 1 and text in "!@#$":
+            index, solo = "!@#$".index(text), True
+        elif shift and int(Qt.Key.Key_1) <= key <= int(Qt.Key.Key_4):
+            index, solo = key - int(Qt.Key.Key_1), True
+        if index is not None:
+            buttons = self._solo_btns if solo else self._mute_btns
+            buttons[index].toggle()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        for url in event.mimeData().urls():
+            if url.isLocalFile():
+                self.open_path(url.toLocalFile())
+                break
+
+    def closeEvent(self, event):
+        if self.job is not None:
+            self.cancel_scan()
+        if self._loader is not None and self._loader.isRunning():
+            self._loader.wait(5000)
+        if self.player is not None:
+            self.player.close()
+            self.player = None
+        self._timer.stop()
+        event.accept()
