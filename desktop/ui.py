@@ -5,7 +5,7 @@ import time
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QThread, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QThread, QTimer, Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QLabel, QMainWindow, QProgressBar, QPushButton,
                                QSlider, QSpinBox, QStyle, QVBoxLayout, QWidget)
@@ -74,7 +74,7 @@ class LoadThread(QThread):
             if cache.is_complete(sha):
                 self.result.emit(("cached", cache.load_song(sha, self.path)))
             else:
-                self.result.emit(("scan", (sha, cache.source_duration(self.path))))
+                self.result.emit(("scan", (self.path, sha, cache.source_duration(self.path))))
         except Exception:
             self.result.emit(("error", traceback.format_exc()))
 
@@ -149,10 +149,17 @@ class MainWindow(QMainWindow):
         self._timer.start()
 
     def _build_ui(self):
-        central = QWidget()
-        self.setCentralWidget(central)
-        root = QVBoxLayout(central)
+        self._central = QWidget()
+        self._central.setObjectName("central")
+        self.setCentralWidget(self._central)
+        root = QVBoxLayout(self._central)
+        self._root = root
+        m = root.contentsMargins()
+        self._root_margins = (m.left(), m.top(), m.right(), m.bottom())
 
+        self._top_panel = QWidget()
+        top_root = QVBoxLayout(self._top_panel)
+        top_root.setContentsMargins(0, 0, 0, 0)
         top = QHBoxLayout()
         self.open_btn = self._button("Open file...", self.open_dialog)
         self.play_btn = self._button("Play", self.toggle_play)
@@ -166,7 +173,7 @@ class MainWindow(QMainWindow):
         top.addWidget(self.title_label)
         top.addStretch(1)
         top.addWidget(self.time_label)
-        root.addLayout(top)
+        top_root.addLayout(top)
 
         scan_row = QHBoxLayout()
         self.scan_label = QLabel()
@@ -176,13 +183,19 @@ class MainWindow(QMainWindow):
         scan_row.addWidget(self.scan_label, 1)
         scan_row.addWidget(self.scan_bar, 2)
         scan_row.addWidget(self.cancel_btn)
-        root.addLayout(scan_row)
+        top_root.addLayout(scan_row)
+        root.addWidget(self._top_panel)
         self._set_scan_visible(False)
 
         self.scope = ScopeGrid()
         self.scope.set_settings(self.settings["scope_columns"], self.settings["scope_window_ms"],
                                 self.settings["scope_center"], self.settings["scope_line_colors"])
         root.addWidget(self.scope, 1)
+
+        self._bottom_panel = QWidget()
+        bottom_root = QVBoxLayout(self._bottom_panel)
+        bottom_root.setContentsMargins(0, 0, 0, 0)
+        root.addWidget(self._bottom_panel)
 
         stem_row = QHBoxLayout()
         self._mute_btns = []
@@ -201,7 +214,7 @@ class MainWindow(QMainWindow):
             stem_row.addWidget(solo)
             stem_row.addSpacing(16)
         stem_row.addStretch(1)
-        root.addLayout(stem_row)
+        bottom_root.addLayout(stem_row)
 
         seek_row = QHBoxLayout()
         self.seek = ClickSlider(Qt.Orientation.Horizontal)
@@ -218,10 +231,28 @@ class MainWindow(QMainWindow):
         self.volume.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.volume.valueChanged.connect(self._set_volume)
         seek_row.addWidget(self.volume)
-        root.addLayout(seek_row)
+        bottom_root.addLayout(seek_row)
 
         self.status = self.statusBar()
         self.status.showMessage("Open a music file (button, or drag it here).")
+
+    def _apply_chrome(self, visible):
+        self._top_panel.setVisible(visible)
+        self._bottom_panel.setVisible(visible)
+        self.statusBar().setVisible(visible)
+        self._root.setContentsMargins(*(self._root_margins if visible else (0, 0, 0, 0)))
+        self._central.setStyleSheet("" if visible else "#central { background-color: black; }")
+
+    def toggle_fullscreen(self):
+        if self.isFullScreen():
+            self.showNormal()
+        else:
+            self.showFullScreen()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self._apply_chrome(not self.isFullScreen())
 
     def _button(self, text, slot, checkable=False):
         btn = QPushButton(text)
@@ -275,8 +306,8 @@ class MainWindow(QMainWindow):
             self._set_song(data)
             self.status.showMessage(f"Loaded from cache (no model run): {data.title}")
         elif kind == "scan":
-            sha, duration = data
-            self._begin_scan(self._loader.path, sha, duration)
+            path, sha, duration = data
+            self._begin_scan(path, sha, duration)
         else:
             self._busy = False
             log.error("could not open file:\n%s", data)
@@ -303,31 +334,31 @@ class MainWindow(QMainWindow):
     # ----- scanning ------------------------------------------------------
 
     def _begin_scan(self, path, sha, duration):
-        self.job = scan.ScanJob(path, sha, duration)
+        job = scan.ScanJob(path, sha, duration)
+        self.job = job
         self._set_scan_visible(True)
         self.scan_bar.setValue(0)
         try:
-            self.job.start()
+            job.start()
         except Exception as exc:
             log.exception("could not start scan process")
-            self._fail_scan(f"could not start the scan process: {exc}")
+            self._fail_scan(job, f"could not start the scan process: {exc}")
             return
         self.status.showMessage(f"Scanning {Path(path).name}. The song plays when the scan finishes.")
 
-    def _poll_scan(self):
-        result = self.job.poll()
+    def _poll_scan(self, job):
+        result = job.poll()
         if result is None:
-            self.scan_label.setText(self.job.progress_text())
-            self.scan_bar.setValue(int(self.job.fraction() * 1000))
+            self.scan_label.setText(f"{Path(job.src).name}: {job.progress_text()}")
+            self.scan_bar.setValue(int(job.fraction() * 1000))
             return
         kind, payload = result
         if kind == "done":
-            self._finish_scan(payload)
+            self._finish_scan(job, payload)
         else:
-            self._fail_scan(payload)
+            self._fail_scan(job, payload)
 
-    def _finish_scan(self, meta):
-        job = self.job
+    def _finish_scan(self, job, meta):
         self.job = None
         self._set_scan_visible(False)
         job.finish()
@@ -349,13 +380,11 @@ class MainWindow(QMainWindow):
         self.status.showMessage("Scan finished. Loading stems...")
         self._start_loader(job.src, job.sha)
 
-    def _fail_scan(self, text):
-        job = self.job
+    def _fail_scan(self, job, text):
         self.job = None
         self._set_scan_visible(False)
         self._busy = False
-        if job is not None:
-            job.cancel()
+        job.cancel()
         log.error("scan failed:\n%s", text)
         first = text.strip().splitlines()[-1] if text.strip() else "unknown error"
         self.status.showMessage(f"Scan failed: {first}  (details in dotsengine.log)")
@@ -379,8 +408,9 @@ class MainWindow(QMainWindow):
         now = time.perf_counter()
         dt = min(now - self._last_tick, 0.1)
         self._last_tick = now
-        if self.job is not None:
-            self._poll_scan()
+        job = self.job
+        if job is not None:
+            self._poll_scan(job)
         if self.player is not None:
             pos = self.player.position()
             self.scope.tick(pos, dt)
@@ -463,6 +493,10 @@ class MainWindow(QMainWindow):
         if index is not None:
             buttons = self._solo_btns if solo else self._mute_btns
             buttons[index].toggle()
+            event.accept()
+            return
+        if key == int(Qt.Key.Key_F) and event.modifiers() == Qt.KeyboardModifier.NoModifier:
+            self.toggle_fullscreen()
             event.accept()
             return
         super().keyPressEvent(event)

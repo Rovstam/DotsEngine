@@ -13,7 +13,7 @@ Project goal and status: `.github/copilot-instructions.md` (already in context; 
 2. **Inspect before touching.** `git status`, which build files exist, banner comments, file size. Read only the needed line ranges.
 3. **Check alignment.** If the request jumps ahead of the current phase, say so in one line. AUTO work continues; an OWNER-class jump waits unless the owner asked for it.
 4. **Pick the smallest slice** that advances the task. Prefer a reviewable change over a rewrite.
-5. **Load the matching skills:** core, DSP, Frame, mapping -> `dotsengine-core-architecture`; adapters, renderers, exports, hosts -> `dotsengine-host-boundary`; Web Audio, worklet, Canvas, UI -> `dotsengine-audio-practices`; reviewing -> `dotsengine-review-checklists`; claims and owner steps -> `dotsengine-verification`; network, secrets, licenses, user audio -> `dotsengine-offline-security`.
+5. **Load the matching skills:** `desktop/` (Python app, scanner, player, scopes) -> `dotsengine-desktop` (web rules do not apply there); core, DSP, Frame, mapping -> `dotsengine-core-architecture`; adapters, renderers, exports, hosts -> `dotsengine-host-boundary`; Web Audio, worklet, Canvas, UI -> `dotsengine-audio-practices`; reviewing -> `dotsengine-review-checklists`; claims and owner steps -> `dotsengine-verification`; network, secrets, licenses, user audio -> `dotsengine-offline-security`.
 6. **Hand off, then record.** Run nothing; give the owner browser steps. Update the guide once at the end (guide-file.md). Keep replies as short as possible.
 
 ## Roles and the review loop

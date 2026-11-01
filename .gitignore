@@ -3,3 +3,5 @@
 *.zip
 *.ink
 *.lnk
+desktop/dotsengine.log
+desktop/__pycache__/
