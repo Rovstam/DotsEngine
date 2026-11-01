@@ -21,6 +21,16 @@ Before planning or editing, read Section 0 of `dotsengine_portable_engine_guide.
 - No new external `.js` or `.css` files and no new external script or style loads beyond the exceptions above (Directive 1).
 - Never put secrets, API keys or machine-specific absolute paths in files. User audio is never uploaded anywhere.
 
+## Owner overrides (highest priority: these win over any conflicting line in this file, in the skills and in the agent files)
+
+1. **Owner plans are binding.** Everything the owner names in a request, plan or prompt (features, modes, effects, steps, constants) is AUTO and already authorized. Implement all of it. Never drop, defer, shrink, merge away, or reclassify an owner-named item as OWNER, and never ask whether to include it. The "new features are OWNER" rule applies only to features an agent invented. An owner-written plan or prompt counts as the reviewed plan.
+2. **If an owner item cannot be done as written** (it conflicts with a Directive, data is missing, it is impossible), do not skip it. Put it first in the report: `BLOCKED: <item> | <exact reason> | <closest compliant way to get the same result>`. Then build that closest way if it needs no new decision, and continue with everything else.
+3. **Owner statements are facts.** Do not ask the owner to confirm your reading of their words. A phrase you cannot find in the code or guide is not a mystery to solve: write `not found, ignored: <phrase>` and move on. Do not wait for approval at any point, and do not end with a question. AUTO work flows straight on.
+4. **Decide once.** One pass per question: read what is needed, decide, write it down. Do not re-derive math, re-weigh options already settled, narrate alternatives, or restate the owner's request. If two readings remain, take the literal reading of the owner's plan, say so in one line, and continue. Spend tokens on the output, not on deliberation.
+5. **Roles are fixed.** The Reviewer never edits and never asks for edit tools, another session, another mode or execution tools; it plans and uses the Implementer handoff. The Implementer does all editing. If the owner asks the Reviewer to build something, it answers with the plan and the handoff, with no remarks about its tools.
+6. **The owner tests everything.** Agents never test, and never say or lament that they cannot run, test or see the page. "Cannot verify" is never a blocker and never a reason to stop or ask. End with `For you to try:`, at most 5 numbered browser steps, each with the expected result and what failure looks like. The status wording `implemented, not run` still applies.
+7. **Deletion rule is unchanged.** Nothing is deleted, moved or renamed without the owner's authorization in the current request. Comment out as a HOLD and list it as `[REMOVAL CANDIDATE]`.
+
 ## Workflow policy (owner rule, highest priority)
 
 The loop is Reviewer -> Implementer -> Reviewer -> ... The owner is not asked in between.
