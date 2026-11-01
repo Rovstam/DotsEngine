@@ -1,6 +1,6 @@
 ---
 name: dotsengine-review-checklists
-description: "Use when reviewing or auditing DotsEngine for bugs: read-only review, full audit, 'find bugs', 'check everything', spec review of the guide, or checking a change against a task's acceptance criteria. Category checklists for guide alignment, core purity, the Frame contract, DSP correctness, band allocation, the Web Audio graph and worklet, rendering and mapping, single-file integrity, offline and security, and the self-tests. Apply only the categories that fit."
+description: "Use when reviewing or auditing DotsEngine: read-only review, full audit, 'find bugs', spec review of the guide, or checking a change against a task's acceptance criteria. Category checklists; apply only the ones that fit."
 ---
 
 # DotsEngine Review Checklists
@@ -32,7 +32,7 @@ More than one smoothing stage; display gain inside the engine or audio path; per
 Engine logic inside an adapter; adapter logic inside CORE; a second host or sender built early; a renderer needing a value the Frame does not expose; assumptions that only hold in a browser.
 
 ## Single-file integrity and offline (`dotsengine-offline-security`)
-External `.js` or `.css`; extra CDN scripts; any `fetch`, `XMLHttpRequest`, `WebSocket` outside Task P.6 (default off, user-entered address); hardcoded keys or paths; user audio leaving the page; `innerHTML` with user text; core layout depending only on the CDN.
+External `.js` or `.css` beyond the two Cast scripts authorized in guide revision note 5.1 (`dotsengine-engine.js`, `dotsengine-app.js`); extra CDN scripts; any `fetch`, `XMLHttpRequest`, `WebSocket` outside Task P.6 (default off, user-entered address); hardcoded keys or paths; user audio leaving the page; `innerHTML` with user text; core layout depending only on the CDN.
 
 ## Self-tests and numbers (guide Section 14)
 Leakage test measured on the default bands as worst pair; reported values consistent with the stated method; parity test using a per-sample reference meter; reference signals exactly as specified (seeded noise, `t` since burst onset); tolerances applied as written; failures shown, not hidden.

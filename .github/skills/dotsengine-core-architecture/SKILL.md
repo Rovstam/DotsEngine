@@ -1,6 +1,6 @@
 ---
 name: dotsengine-core-architecture
-description: "Use when designing, implementing or reviewing the DotsEngine analysis core and everything it produces: the pure-code CORE section, the band-pass biquad bank and filter order, envelope followers, onset detection, wave snippets, the rolling spectrum and band allocation, the Frame contract, the config argument, the mapping layer and its single smoothing stage, and the leakage and parity targets. Use whenever DSP numbers, Frame fields or core code change, not for pure visuals."
+description: "Use when designing, implementing or reviewing the DotsEngine analysis core and its output: CORE purity, band-pass biquad bank, envelope followers, onset detection, wave snippets, rolling spectrum and band allocation, the Frame contract, config argument, mapping layer smoothing, leakage and parity targets. Use whenever DSP numbers, Frame fields or core code change, not for pure visuals."
 ---
 
 # DotsEngine Core Architecture
@@ -34,7 +34,7 @@ Goal: the engine is plain, deterministic code that turns audio blocks into Frame
 - Parity: core versus the Web Audio reference graph, same band settings, reference `rms` from a per-sample meter, not from analyser windows.
 - The conformance export includes the exact `config` used.
 
-## Do not change without the owner
-Frame fields and units, the core API, any default number in the guide, filter order, formulas, targets. Those are OWNER changes (`dotsengine-workflow`). Fixing a place where code disagrees with them is AUTO.
+## Owner-only
+Frame fields and units, the core API, guide default numbers, filter order, formulas and targets are OWNER changes (`dotsengine-workflow`). Fixing code that disagrees with them is AUTO.
 
 See [frame-contract.md](./references/frame-contract.md) for the field list and invariants.

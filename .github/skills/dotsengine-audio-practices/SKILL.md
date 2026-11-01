@@ -1,6 +1,6 @@
 ---
 name: dotsengine-audio-practices
-description: "Use when writing or reviewing the browser adapter of DotsEngine: the Web Audio graph (media element source, band-pass reference graph, analysers, monitor path), AudioWorklet created from a Blob, AudioContext autoplay policy, file loading and drag-and-drop, Canvas 2D rendering from Frames, blending band layers, canvas sizing and the render loop, and UI status and error messages. If a browser API behavior is not certain, mark it unverified and give the owner a one-line test instead of relying on memory."
+description: "Use when writing or reviewing the DotsEngine browser adapter: Web Audio graph, AudioWorklet from a Blob, autoplay policy, file loading, Canvas 2D rendering from Frames, render loop, UI status and error messages. If a browser API behavior is uncertain, mark it unverified and give the owner a one-line test."
 ---
 
 # DotsEngine Audio and Canvas Practices (browser adapter)

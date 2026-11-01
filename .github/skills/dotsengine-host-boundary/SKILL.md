@@ -1,6 +1,6 @@
 ---
 name: dotsengine-host-boundary
-description: "Use when a DotsEngine change touches the line between the portable engine (core and Frames) and a host adapter (browser audio input, Canvas rendering, bake and conformance exports, streams): adding or changing render modes, input sources, export formats, or anything a host must read from the engine. Keeps the engine host-neutral so new hosts (offline bake for animation tools, companion apps, game or engine plugins) are added as adapters, not rewrites. Not for building those hosts early."
+description: "Use when a DotsEngine change touches the line between the portable engine (core, Frames) and a host adapter (audio input, Canvas rendering, bake and conformance exports, streams): render modes, input sources, export formats, anything a host reads from the engine. Keeps the engine host-neutral. Not for building other hosts early."
 ---
 
 # DotsEngine Host Boundary (portability)
