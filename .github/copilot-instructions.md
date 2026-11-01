@@ -1,6 +1,6 @@
 # DotsEngine - GitHub Copilot / VS Code Agent Instructions
 
-Before planning or editing code, read `dotsengine_portable_engine_guide.md` at the repository root (goals, architecture, directives, roadmap, changelog). If it is not in the workspace root, search for it instead of inventing a replacement. Its Section 0 sets the reading order and the precedence of conflicting text.
+Before planning or editing code, read Section 0 of `dotsengine_portable_engine_guide.md` at the repository root (status and precedence of conflicting text), then only the sections the task needs, as listed in `.github/skills/dotsengine-workflow/references/guide-map.md`. Do not read the whole guide: the guide is about 25k tokens and every step of a run pays for it. Owner override: the "read the entire file" lines in guide Section 0 and Section 18 are superseded by this paragraph (only Spec review mode may read the whole guide). If the guide is not in the workspace root, search for it instead of inventing a replacement.
 
 ## Project at a glance
 
@@ -37,6 +37,8 @@ The loop is Reviewer -> Implementer -> Reviewer -> ... The owner is not asked in
 - **Run nothing on your own.** No browser, servers, scripts, installs or builds. Read-only `git status` and `git diff --stat` are fine. The owner opens the file and runs the self-test. The Purger is the one exception: it may run the read-only observation commands listed in its definition (no builds, no servers, no writes).
 - **Never install anything and never add a dependency or a CDN script on your own.** If something seems needed, report one line: what, why, exact version, and the source.
 - **No extra features.** New features, controls, render modes and effects are OWNER changes. Mention a useful idea in one line.
+- **Read once.** This file is already in your context: never read it again. If the guide, a skill or a code range was already read earlier in this chat (including by the previous agent before a handoff), do not read it again; read only what is new or was edited since. Load `dotsengine-workflow` plus only the skills the task touches, not all of them.
+- **Changelog and decision log are append-only reads.** Never read Section 17 or Section 23 of the guide whole: grep for the item you need. For the end-of-task update, read only the table header and the last 3 rows of Section 17.
 - Navigate the big single file by its banner comments (`// ===== N. NAME =====`): grep the banners, then read only the needed line range. Do not re-read files you just edited. Do not view images.
 - **Replies: as short as possible.** Direct and plain. No recaps, no filler, no emojis. List only what changed, what the owner should try, and real risks.
 

@@ -20,7 +20,7 @@ Goal: the engine is plain, deterministic code that turns audio blocks into Frame
 - Envelope follower per band: one-pole on squared samples, time constant in **seconds** (`max(ENV_TAU_MIN_MS/1000, ENV_TAU_PERIODS/fc)`). `rms` = square root.
 - `level` from `rms` through `RMS_EPS` and `DB_RANGE`; deterministic and not smoothed further by the core.
 - Onset: fast `rms` against a slow follower with ratio and refractory time, in audio time.
-- `wave`: `WAVE_POINTS` samples spanning `max(WAVE_MIN_MS/1000, WAVE_PERIODS/fc)` seconds.
+- `wave`: `WAVE_POINTS` samples spanning `WAVE_PERIODS/fc` seconds (about 3 cycles), starting at the latest rising zero crossing (triggered); no fixed minimum window.
 - Rolling spectrum and allocation: own radix-2 FFT, exponential average, re-allocation no more often than the interval, hysteresis, spacing rules, defaults fill; `analysis` flag `default` until the first allocation.
 - `Q` from spacing with `beta`, clamped to `[Q_MIN, Q_MAX]`; the last band reuses the previous band's `Q`.
 

@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DotsEngine</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0b0d12; color: #e6e8ee; font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 1.4rem; margin: 0 0 4px; }
+  .sub { margin: 0 0 16px; color: #8b93a7; font-size: 0.9rem; }
+  button, input, label { font: inherit; }
+  button { background: #1a1f2b; color: #e6e8ee; border: 1px solid #2c3446; border-radius: 10px; padding: 8px 14px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: #4cc9f0; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  :focus-visible { outline: 2px solid #4cc9f0; outline-offset: 2px; }
+  .drop { border: 1px dashed #2c3446; border-radius: 12px; padding: 12px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
+  .drop.over { border-color: #4cc9f0; background: #121826; }
+  .drop .hint { color: #8b93a7; font-size: 0.85rem; }
+  #fileName { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  canvas { display: block; width: 100%; height: 55vh; min-height: 240px; border-radius: 12px; background: #0b0d12; border: 1px solid #1c2232; }
+  .bands { display: flex; flex-wrap: wrap; gap: 12px; margin: 10px 0; font-size: 0.85rem; color: #b5bccd; }
+  .band { display: inline-flex; align-items: center; gap: 6px; }
+  .swatch { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+  .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .seek { flex: 1 1 260px; display: flex; gap: 10px; align-items: center; }
+  .seek input { flex: 1; }
+  #timeLabel { flex: 0 0 auto; white-space: nowrap; font-variant-numeric: tabular-nums; min-width: 9ch; }
+  .volume { display: flex; gap: 8px; align-items: center; }
+  #status { min-height: 1.4em; margin: 12px 0 0; color: #f2c46d; font-size: 0.9rem; }
+  @media (max-width: 639px) {
+    canvas { height: 40vh; }
+    .controls { flex-direction: column; align-items: stretch; }
+    .seek { flex-direction: column; align-items: stretch; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>DotsEngine</h1>
+  <p class="sub">Multi-band analysis, browser host</p>
+
+  <section id="dropZone" class="drop" aria-label="Audio file drop zone">
+    <button id="chooseBtn" type="button">Choose audio file</button>
+    <span id="fileName">No file loaded</span>
+    <span class="hint">or drop an audio file here</span>
+    <input id="fileInput" type="file" accept="audio/*" hidden>
+  </section>
+
+  <canvas id="scope" role="img" aria-label="Band waveform display, one lane per band"></canvas>
+  <div id="bandLabels" class="bands"></div>
+
+  <div class="controls">
+    <button id="playBtn" type="button">Play</button>
+    <div class="seek">
+      <input id="seek" type="range" min="0" max="0" step="0.01" value="0" aria-label="Seek">
+      <span id="timeLabel">0:00 / 0:00</span>
+    </div>
+    <label class="volume">Volume
+      <input id="volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">
+    </label>
+    <label class="volume">Display
+      <select id="modeSelect" aria-label="Display mode">
+        <option value="ribbon" selected>Envelope ribbon</option>
+        <option value="scope">Triggered scope</option>
+      </select>
+    </label>
+    <button id="selfTestBtn" type="button" disabled title="Built after the owner's browser test">Self-test</button>
+  </div>
+
+  <p id="status" role="status" aria-live="polite"></p>
+</main>
+<audio id="player" preload="auto"></audio>
+
+<script>
+// ===== 1. CONSTANTS =====
+const TARGET_NUM_BANDS = 5;
+const ANALYSIS_DURATION_MS = 3000;
+const FRAME_RATE_HZ = 60;
+const WAVE_POINTS = 64;
+const WAVE_MIN_MS = 20;
+const WAVE_PERIODS = 3;
+const CORE_FFT_SIZE = 4096;
+const SCAN_SMOOTH_K = 2;
+const MAIN_ANALYSER_FFT_SIZE = 512;
+const FMIN = 20;
+const FMAX_HZ = 16000;
+const FMAX_FRACTION = 0.45;
+const DEFAULT_BAND_FREQS = [60, 250, 1000, 4000, 12000];
+const MIN_PEAK_SPACING_OCT = 1 / 3;
+const PEAK_FLOOR_DB = -90;
+const PEAK_REL_DB = -40;
+const FILTER_RAMP_SECONDS = 0.05;
+const Q_MIN = 1;
+const Q_MAX = 15;
+const FILTER_ORDER = 4;
+const DB_RANGE = 50;
+const RMS_EPS = 1e-9;
+const ATTACK_MS = 5;
+const RELEASE_MS = 120;
+const PEAK_RELEASE_MS = 3000;
+const MAX_FRAME_DT_S = 0.1;
+const RIBBON_COL_PX = 3;
+const NORM_FLOOR = 0.02;
+const DISPLAY_GAIN_MAX = 20;
+const LEAKAGE_ADJ_DB = 12;
+const LEAKAGE_FAR_DB = 24;
+const BAND_PALETTE = ['#ff6b6b', '#ffd166', '#06d6a0', '#4cc9f0', '#b388ff', '#f78fb3', '#90be6d', '#f9844a', '#577590', '#e5e5e5'];
+
+// ===== 2. STATE =====
+let audioCtx = null;
+let graph = null;
+let currentUrl = null;
+let currentName = '';
+let pendingUrl = null;
+let pendingName = '';
+let viewW = 0;
+let viewH = 0;
+let running = false;
+let resizeTimer = 0;
+let timingStarted = false;
+let renderMode = 'ribbon';
+let ribbon = null;
+const player = document.getElementById('player');
+const canvas = document.getElementById('scope');
+const ctx2d = canvas.getContext('2d');
+const statusEl = document.getElementById('status');
+const fileNameEl = document.getElementById('fileName');
+const bandLabelsEl = document.getElementById('bandLabels');
+const dropZone = document.getElementById('dropZone');
+const chooseBtn = document.getElementById('chooseBtn');
+const fileInput = document.getElementById('fileInput');
+const playBtn = document.getElementById('playBtn');
+const seekEl = document.getElementById('seek');
+const timeLabelEl = document.getElementById('timeLabel');
+const volumeEl = document.getElementById('volume');
+const frame = createFrame(TARGET_NUM_BANDS);
+const mapState = createMapState(TARGET_NUM_BANDS);
+
+// ===== 3. CORE =====
+// Portable core arrives in Task P.2. Task 0.1 analyses with the Web Audio reference graph only.
+
+// ===== 4. FRAME + MAPPING =====
+function clamp(v, lo, hi) {
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+
+function createFrame(n) {
+  const bands = [];
+  for (let b = 0; b < n; b++) {
+    bands.push({ fc: 0, q: Q_MIN, rms: 0, level: 0, onset: 0, wave: new Float32Array(WAVE_POINTS) });
+  }
+  return { t: 0, sr: 0, analysis: 'default', global: { rms: 0, centroid: 0 }, bands: bands };
+}
+
+function levelFromRms(rms) {
+  return clamp((20 * Math.log10(Math.max(rms, RMS_EPS)) + DB_RANGE) / DB_RANGE, 0, 1);
+}
+
+function alphaFor(dt, tauMs) {
+  if (dt <= 0) return 0;
+  return 1 - Math.exp(-dt / (tauMs / 1000));
+}
+
+function createMapState(n) {
+  return { y: new Float32Array(n), peak: new Float32Array(n), out: new Float32Array(n), ribbonOut: new Float32Array(n), sharedPeak: 0 };
+}
+
+function mapFrame(f, map, dt) {
+  const aAttack = alphaFor(dt, ATTACK_MS);
+  const aRelease = alphaFor(dt, RELEASE_MS);
+  const aPeakRelease = alphaFor(dt, PEAK_RELEASE_MS);
+  let maxY = 0;
+  for (let b = 0; b < f.bands.length; b++) {
+    const x = f.bands[b].level;
+    const y = map.y[b] + (x > map.y[b] ? aAttack : aRelease) * (x - map.y[b]);
+    map.y[b] = y;
+    if (y > maxY) maxY = y;
+    const peak = map.peak[b] + (y > map.peak[b] ? aAttack : aPeakRelease) * (y - map.peak[b]);
+    map.peak[b] = peak;
+    if (y < NORM_FLOOR) {
+      map.out[b] = 0;
+    } else {
+      const gain = Math.min(1 / Math.max(peak, NORM_FLOOR), DISPLAY_GAIN_MAX);
+      map.out[b] = clamp(y * gain, 0, 1);
+    }
+  }
+  map.sharedPeak += (maxY > map.sharedPeak ? aAttack : aPeakRelease) * (maxY - map.sharedPeak);
+  const sharedGain = Math.min(1 / Math.max(map.sharedPeak, NORM_FLOOR), DISPLAY_GAIN_MAX);
+  for (let b = 0; b < f.bands.length; b++) {
+    const y = map.y[b];
+    map.ribbonOut[b] = y < NORM_FLOOR ? 0 : clamp(y * sharedGain, 0, 1);
+  }
+}
+
+// ===== 5. BROWSER INPUT ADAPTER =====
+function computeFftSize(fc, sr) {
+  const needed = 2 * sr * WAVE_PERIODS / fc;
+  let size = 32;
+  while (size < needed && size < 32768) {
+    size *= 2;
+  }
+  return size;
+}
+
+function buildGraph(ctx) {
+  const sr = ctx.sampleRate;
+  const fmax = Math.min(FMAX_HZ, FMAX_FRACTION * sr);
+  const source = ctx.createMediaElementSource(player);
+
+  const monitor = ctx.createAnalyser();
+  monitor.fftSize = MAIN_ANALYSER_FFT_SIZE;
+  source.connect(monitor);
+  monitor.connect(ctx.destination);
+
+  const scan = ctx.createAnalyser();
+  scan.fftSize = CORE_FFT_SIZE;
+  scan.smoothingTimeConstant = 0;
+  source.connect(scan);
+
+  const bands = [];
+  for (let b = 0; b < TARGET_NUM_BANDS; b++) {
+    const fc = clamp(DEFAULT_BAND_FREQS[b], FMIN, fmax);
+    const stages = [];
+    let prev = source;
+    for (let s = 0; s < FILTER_ORDER / 2; s++) {
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = fc;
+      filter.Q.value = Q_MIN;
+      prev.connect(filter);
+      stages.push(filter);
+      prev = filter;
+    }
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = computeFftSize(fc, sr);
+    analyser.smoothingTimeConstant = 0;
+    prev.connect(analyser);
+    bands.push({ fc: fc, q: Q_MIN, stages: stages, analyser: analyser, timeBuf: new Float32Array(analyser.fftSize) });
+  }
+
+  return {
+    sr: sr,
+    fmax: fmax,
+    source: source,
+    monitor: monitor,
+    scan: scan,
+    bands: bands,
+    monTime: new Float32Array(monitor.fftSize),
+    scanDb: new Float32Array(scan.frequencyBinCount),
+    scanLin: new Float32Array(scan.frequencyBinCount)
+  };
+}
+
+// The analyser keeps its build-time window size, so a retune far outside it needs a rebuild (P-008).
+function setBandFrequency(index, fc) {
+  const band = graph.bands[index];
+  const f = clamp(fc, FMIN, graph.fmax);
+  for (const stage of band.stages) {
+    stage.frequency.setTargetAtTime(f, audioCtx.currentTime, FILTER_RAMP_SECONDS);
+  }
+  band.fc = f;
+}
+
+function ensureGraph() {
+  if (graph) return true;
+  const AudioCtor = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtor) {
+    setStatus('Web Audio is not available in this browser.');
+    return false;
+  }
+  audioCtx = new AudioCtor();
+  graph = buildGraph(audioCtx);
+  renderBandLabels(graph.bands.map(function (band) { return band.fc; }));
+  return true;
+}
+
+function waveFromWindow(buf, sr, fc, out) {
+  const n = buf.length;
+  const win = Math.min(Math.round(sr * WAVE_PERIODS / fc), Math.floor(n / 2));
+  const lastStart = n - win;
+  const firstStart = Math.max(1, n - 2 * win);
+  let start = lastStart;
+  for (let s = lastStart; s >= firstStart; s--) {
+    if (buf[s - 1] < 0 && buf[s] >= 0) {
+      start = s;
+      break;
+    }
+  }
+  const span = win - 1;
+  for (let k = 0; k < WAVE_POINTS; k++) {
+    const pos = start + (k / (WAVE_POINTS - 1)) * span;
+    const i = Math.floor(pos);
+    const t = pos - i;
+    const p0 = buf[Math.max(i - 1, 0)];
+    const p1 = buf[i];
+    const p2 = buf[Math.min(i + 1, n - 1)];
+    const p3 = buf[Math.min(i + 2, n - 1)];
+    out[k] = 0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t);
+  }
+}
+
+function frameFromAnalysers(dt) {
+  const g = graph;
+  const sr = g.sr;
+  const aScan = alphaFor(dt, ANALYSIS_DURATION_MS);
+
+  g.monitor.getFloatTimeDomainData(g.monTime);
+  let sumSq = 0;
+  for (let i = 0; i < g.monTime.length; i++) {
+    sumSq += g.monTime[i] * g.monTime[i];
+  }
+  frame.global.rms = Math.sqrt(sumSq / g.monTime.length);
+
+  g.scan.getFloatFrequencyData(g.scanDb);
+  const bins = g.scanLin.length;
+  for (let k = 0; k < bins; k++) {
+    g.scanLin[k] += aScan * (Math.pow(10, g.scanDb[k] / 20) - g.scanLin[k]);
+  }
+  const binHz = sr / g.scan.fftSize;
+  let num = 0;
+  let den = 0;
+  for (let k = 0; k < bins; k++) {
+    const lo = Math.max(0, k - SCAN_SMOOTH_K);
+    const hi = Math.min(bins - 1, k + SCAN_SMOOTH_K);
+    let sum = 0;
+    for (let j = lo; j <= hi; j++) {
+      sum += g.scanLin[j];
+    }
+    const sm = sum / (hi - lo + 1);
+    num += k * binHz * sm;
+    den += sm;
+  }
+  frame.global.centroid = den > 0 ? num / den : 0;
+
+  frame.t = audioCtx.currentTime;
+  frame.sr = sr;
+  for (let b = 0; b < g.bands.length; b++) {
+    const band = g.bands[b];
+    const fb = frame.bands[b];
+    band.analyser.getFloatTimeDomainData(band.timeBuf);
+    let s = 0;
+    for (let i = 0; i < band.timeBuf.length; i++) {
+      s += band.timeBuf[i] * band.timeBuf[i];
+    }
+    const rms = Math.sqrt(s / band.timeBuf.length);
+    fb.fc = band.fc;
+    fb.q = band.q;
+    fb.rms = rms;
+    fb.level = levelFromRms(rms);
+    // No onset detector until Task P.2.
+    fb.onset = 0;
+    waveFromWindow(band.timeBuf, sr, band.fc, fb.wave);
+  }
+  return frame;
+}
+
+// ===== 6. RENDER ADAPTER =====
+function resizeCanvas() {
+  const dpr = window.devicePixelRatio || 1;
+  viewW = canvas.clientWidth;
+  viewH = canvas.clientHeight;
+  canvas.width = Math.round(viewW * dpr);
+  canvas.height = Math.round(viewH * dpr);
+  ctx2d.scale(dpr, dpr);
+  allocRibbon();
+}
+
+function allocRibbon() {
+  const bands = frame.bands.length;
+  const cols = Math.max(2, Math.floor(viewW / RIBBON_COL_PX));
+  const env = [];
+  for (let b = 0; b < bands; b++) {
+    env.push(new Float32Array(cols));
+  }
+  ribbon = { cols: cols, head: 0, env: env };
+}
+
+function pushRibbonColumn() {
+  for (let b = 0; b < ribbon.env.length; b++) {
+    ribbon.env[b][ribbon.head] = mapState.ribbonOut[b];
+  }
+  ribbon.head = (ribbon.head + 1) % ribbon.cols;
+}
+
+function drawRibbon() {
+  const n = ribbon.env.length;
+  const lane = viewH / n;
+  const half = lane * 0.45;
+  const cols = ribbon.cols;
+  const stepX = viewW / (cols - 1);
+  for (let b = 0; b < n; b++) {
+    const env = ribbon.env[b];
+    const cy = (b + 0.5) * lane;
+    ctx2d.beginPath();
+    for (let c = 0; c < cols; c++) {
+      const x = c * stepX;
+      const y = cy - half * env[(ribbon.head + c) % cols];
+      if (c === 0) {
+        ctx2d.moveTo(x, y);
+      } else {
+        ctx2d.lineTo(x, y);
+      }
+    }
+    for (let c = cols - 1; c >= 0; c--) {
+      ctx2d.lineTo(c * stepX, cy + half * env[(ribbon.head + c) % cols]);
+    }
+    ctx2d.closePath();
+    ctx2d.fillStyle = BAND_PALETTE[b];
+    ctx2d.globalAlpha = 0.75;
+    ctx2d.fill();
+  }
+  ctx2d.globalAlpha = 1;
+}
+
+function draw() {
+  ctx2d.fillStyle = '#0b0d12';
+  ctx2d.fillRect(0, 0, viewW, viewH);
+  if (renderMode === 'ribbon') {
+    drawRibbon();
+  } else {
+    drawScope();
+  }
+}
+
+function drawScope() {
+  const n = frame.bands.length;
+  const lane = viewH / n;
+  ctx2d.lineWidth = 2;
+  ctx2d.lineJoin = 'round';
+  ctx2d.lineCap = 'round';
+  for (let b = 0; b < n; b++) {
+    const w = frame.bands[b].wave;
+    let maxAbs = 0;
+    for (let k = 0; k < WAVE_POINTS; k++) {
+      maxAbs = Math.max(maxAbs, Math.abs(w[k]));
+    }
+    const scale = maxAbs < RMS_EPS ? 0 : 1 / maxAbs;
+    const cy = (b + 0.5) * lane;
+    const amp = mapState.out[b] * lane * 0.45;
+    ctx2d.beginPath();
+    for (let k = 0; k < WAVE_POINTS; k++) {
+      const x = (k / (WAVE_POINTS - 1)) * viewW;
+      const y = cy - amp * w[k] * scale;
+      if (k === 0) {
+        ctx2d.moveTo(x, y);
+      } else {
+        ctx2d.lineTo(x, y);
+      }
+    }
+    ctx2d.strokeStyle = BAND_PALETTE[b];
+    ctx2d.stroke();
+  }
+}
+
+// ===== 7. EXPORT ADAPTERS =====
+// None in Task 0.1 (Phase P, Tasks P.4 to P.6).
+
+// ===== 8. UI =====
+const UNSUPPORTED_MSG = 'Could not play this file. Try MP3, WAV, OGG or M4A.';
+const CLICK_PLAY_MSG = 'Click Play to enable audio.';
+
+function setStatus(text) {
+  statusEl.textContent = text;
+}
+
+function renderBandLabels(freqs) {
+  bandLabelsEl.textContent = '';
+  freqs.forEach(function (fc, b) {
+    const item = document.createElement('span');
+    item.className = 'band';
+    const swatch = document.createElement('span');
+    swatch.className = 'swatch';
+    swatch.style.background = BAND_PALETTE[b];
+    item.appendChild(swatch);
+    item.appendChild(document.createTextNode('~' + Math.round(fc) + ' Hz'));
+    bandLabelsEl.appendChild(item);
+  });
+}
+
+function formatTime(sec) {
+  const s = isFinite(sec) && sec > 0 ? sec : 0;
+  const m = Math.floor(s / 60);
+  const r = Math.floor(s % 60);
+  return m + ':' + (r < 10 ? '0' : '') + r;
+}
+
+function updateTime() {
+  timeLabelEl.textContent = formatTime(player.currentTime) + ' / ' + formatTime(player.duration);
+  if (document.activeElement !== seekEl) {
+    seekEl.value = player.currentTime;
+  }
+}
+
+function loadFile(file) {
+  if (!file) return;
+  ensureGraph();
+  if (pendingUrl) URL.revokeObjectURL(pendingUrl);
+  pendingUrl = URL.createObjectURL(file);
+  pendingName = file.name;
+  setStatus('Loading ' + file.name + '...');
+  player.src = pendingUrl;
+}
+
+async function togglePlay() {
+  if (!ensureGraph()) return;
+  if (audioCtx.state !== 'running') {
+    await audioCtx.resume();
+  }
+  if (audioCtx.state !== 'running') {
+    setStatus(CLICK_PLAY_MSG);
+    return;
+  }
+  if (!currentUrl && !pendingUrl) {
+    setStatus('Choose an audio file first.');
+    return;
+  }
+  if (!player.paused) {
+    player.pause();
+    return;
+  }
+  try {
+    await player.play();
+  } catch (err) {
+    if (err.name === 'NotAllowedError') {
+      setStatus(CLICK_PLAY_MSG);
+    } else if (err.name !== 'AbortError') {
+      setStatus(UNSUPPORTED_MSG);
+    }
+  }
+}
+
+// ===== 9. SELF-TEST =====
+// Built after the owner's browser test (plan step P-009).
+
+// ===== 10. BOOT =====
+function tick() {
+  if (document.hidden) {
+    running = false;
+    timingStarted = false;
+    return;
+  }
+  if (graph) {
+    const dt = timingStarted ? clamp(audioCtx.currentTime - frame.t, 0, MAX_FRAME_DT_S) : 0;
+    timingStarted = true;
+    frameFromAnalysers(dt);
+    mapFrame(frame, mapState, dt);
+    if (dt > 0) {
+      pushRibbonColumn();
+    }
+  }
+  draw();
+  requestAnimationFrame(tick);
+}
+
+function startLoop() {
+  if (!running) {
+    running = true;
+    timingStarted = false;
+    requestAnimationFrame(tick);
+  }
+}
+
+playBtn.addEventListener('click', togglePlay);
+chooseBtn.addEventListener('click', function () { fileInput.click(); });
+fileInput.addEventListener('change', function () {
+  loadFile(fileInput.files[0]);
+  fileInput.value = '';
+});
+
+dropZone.addEventListener('dragover', function (e) {
+  e.preventDefault();
+  dropZone.classList.add('over');
+});
+dropZone.addEventListener('dragleave', function () {
+  dropZone.classList.remove('over');
+});
+dropZone.addEventListener('drop', function (e) {
+  e.preventDefault();
+  dropZone.classList.remove('over');
+  loadFile(e.dataTransfer.files[0]);
+});
+window.addEventListener('dragover', function (e) { e.preventDefault(); });
+window.addEventListener('drop', function (e) { e.preventDefault(); });
+
+player.addEventListener('loadedmetadata', function () {
+  if (pendingUrl) {
+    if (currentUrl) URL.revokeObjectURL(currentUrl);
+    currentUrl = pendingUrl;
+    currentName = pendingName;
+    pendingUrl = null;
+    fileNameEl.textContent = currentName;
+    setStatus('Loaded. Press Play.');
+  }
+  seekEl.max = isFinite(player.duration) ? player.duration : 0;
+  updateTime();
+});
+player.addEventListener('error', function () {
+  if (pendingUrl) {
+    URL.revokeObjectURL(pendingUrl);
+    pendingUrl = null;
+  }
+  fileNameEl.textContent = currentName || 'No file loaded';
+  if (currentUrl) player.src = currentUrl;
+  setStatus(UNSUPPORTED_MSG);
+});
+player.addEventListener('timeupdate', updateTime);
+player.addEventListener('play', function () {
+  playBtn.textContent = 'Pause';
+  if (statusEl.textContent === 'Loaded. Press Play.' || statusEl.textContent === CLICK_PLAY_MSG) {
+    setStatus('');
+  }
+});
+player.addEventListener('pause', function () { playBtn.textContent = 'Play'; });
+
+seekEl.addEventListener('input', function () {
+  player.currentTime = Number(seekEl.value);
+  updateTime();
+});
+const modeSelectEl = document.getElementById('modeSelect');
+modeSelectEl.addEventListener('change', function () {
+  renderMode = modeSelectEl.value;
+});
+volumeEl.addEventListener('input', function () {
+  player.volume = Number(volumeEl.value);
+});
+
+window.addEventListener('resize', function () {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(resizeCanvas, 150);
+});
+document.addEventListener('visibilitychange', function () {
+  if (!document.hidden) startLoop();
+});
+
+resizeCanvas();
+renderBandLabels(DEFAULT_BAND_FREQS);
+setStatus('Choose an audio file to start.');
+startLoop();
+</script>
+</body>
+</html>

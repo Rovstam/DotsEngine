@@ -30,8 +30,8 @@ You are the building stage of the loop: Reviewer -> Implementer -> Reviewer -> .
 - Never add a dependency, a CDN script, a network call or an external file. The single-file rule (guide Directive 1) holds.
 
 ## Context to load first
-1. Skill `dotsengine-workflow`; then as needed `dotsengine-core-architecture`, `dotsengine-host-boundary`, `dotsengine-audio-practices`, `dotsengine-verification`, `dotsengine-offline-security`.
-2. Read `.github/copilot-instructions.md` and the guide `dotsengine_portable_engine_guide.md` (Section 0 first; Directives 5, 12 and 13 always; then the sections the plan needs).
+1. Skill `dotsengine-workflow`; then only the skills the plan touches: `dotsengine-core-architecture`, `dotsengine-host-boundary`, `dotsengine-audio-practices`, `dotsengine-verification`, `dotsengine-offline-security`. Skip any skill already read in this chat.
+2. `.github/copilot-instructions.md` is already in context: do not read it again. Read the guide `dotsengine_portable_engine_guide.md` per `.github/skills/dotsengine-workflow/references/guide-map.md` (Section 0 first; Directives 5, 12 and 13 always; then only the sections the plan names; never the whole file). Skip anything already read in this chat, for example by the Reviewer before the handoff.
 3. Inspect the workspace: `git status`, whether `dotsengine.html` exists, and its banner comments (`// ===== N. NAME =====`). Grep `[HOLD` for open holds. Read only the ranges you need.
 
 ## Workflow

@@ -9,7 +9,7 @@ DotsEngine is a portable multi-band audio analysis engine. Owner goal: show musi
 
 ## Procedure
 
-1. **Read the map first.** Read `.github/copilot-instructions.md` and the guide's Section 0 (status, reading order, precedence). Identify the phase (0, P, 1, 2, ...) and the task (`Task 0.1`, `P.2`, ...) the request belongs to. Treat the guide as a claim about the code: spot-check what you rely on with grep.
+1. **Read the map first.** `.github/copilot-instructions.md` is already in context (do not re-read it). Read the guide's Section 0 (status, precedence), then only the sections the task needs, per [guide-map.md](./references/guide-map.md); that map supersedes the "read the entire file" reading order in guide Sections 0 and 18. Identify the phase (0, P, 1, 2, ...) and the task (`Task 0.1`, `P.2`, ...) the request belongs to. Treat the guide as a claim about the code: spot-check what you rely on with grep.
 2. **Inspect before touching.** `git status`, whether `dotsengine.html` exists, its banner comments (`// ===== N. NAME =====`, guide Section 16), file size. Read only the needed line ranges.
 3. **Check alignment.** If the request jumps ahead (a later phase while Phase 0 or P is unproven), say so in one line. AUTO work continues; an OWNER-class jump waits for the owner unless the owner asked for it.
 4. **Pick the smallest slice** that advances the task. Prefer a reviewable change over a rewrite.
