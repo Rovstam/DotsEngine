@@ -1,6 +1,6 @@
 # DotsEngine - GitHub Copilot / VS Code Agent Instructions
 
-Before planning or editing, read Section 0 of `dotsengine_portable_engine_guide.md` (repository root: status, precedence), then only the sections the task needs, per `.github/skills/dotsengine-workflow/references/guide-map.md`. The guide is about 25k tokens and every step of a run pays for it, so never read it whole. Owner override: the "read the entire file" lines in guide Sections 0 and 18 are superseded; only Spec review mode may read the whole guide. If the guide is not at the root, search for it; do not invent a replacement.
+Before planning or editing, read Section 0 of `dotsengine_portable_engine_guide.md` (repository root: status, precedence, section map). Sections 1 to 24 are separate files in `guide/`; read only the files the task needs, per `.github/skills/dotsengine-workflow/references/guide-map.md`. The entry point is short; do not read the whole guide except in Spec review mode. If the guide is not at the root, search for it; do not invent a replacement.
 
 ## Project at a glance
 
@@ -25,6 +25,7 @@ Before planning or editing, read Section 0 of `dotsengine_portable_engine_guide.
 - `desktop/` is a separate Windows Python 3.14 app (PySide6, CPU only). It is not the web engine: the web rules in this file (single-file build, Directives 1 to 14, Frame contract, Band, Cast and Lab files) do not apply inside it. Its rules live in skill `dotsengine-desktop`.
 - Its only network use is the one-time htdemucs model download by demucs-onnx during a scan. User audio is never uploaded. No browser technology there.
 - It stays in `desktop/` (owner decision, 2026-11-01).
+- Desktop stem expansion plan (owner request, plan only, not implemented): `guide/24-desktop-stem-expansion.md`.
 - Agents still never run, install or test anything in `desktop/`.
 
 ## Owner overrides (highest priority: these win over any conflicting line in this file, in the skills and in the agent files)
