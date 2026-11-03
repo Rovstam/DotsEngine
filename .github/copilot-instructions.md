@@ -21,6 +21,12 @@ Before planning or editing, read Section 0 of `dotsengine_portable_engine_guide.
 - No new external `.js` or `.css` files and no new external script or style loads beyond the exceptions above (Directive 1).
 - Never put secrets, API keys or machine-specific absolute paths in files. User audio is never uploaded anywhere.
 
+## Desktop app scope (desktop/)
+- `desktop/` is a separate Windows Python 3.14 app (PySide6, CPU only). It is not the web engine: the web rules in this file (single-file build, Directives 1 to 14, Frame contract, Band, Cast and Lab files) do not apply inside it. Its rules live in skill `dotsengine-desktop`.
+- Its only network use is the one-time htdemucs model download by demucs-onnx during a scan. User audio is never uploaded. No browser technology there.
+- It stays in `desktop/` (owner decision, 2026-11-01).
+- Agents still never run, install or test anything in `desktop/`.
+
 ## Owner overrides (highest priority: these win over any conflicting line in this file, in the skills and in the agent files)
 
 1. **Owner plans are binding.** Everything the owner names in a request, plan or prompt (features, modes, effects, steps, constants) is AUTO and already authorized. Implement all of it. Never drop, defer, shrink, merge away, or reclassify an owner-named item as OWNER, and never ask whether to include it. The "new features are OWNER" rule applies only to features an agent invented. An owner-written plan or prompt counts as the reviewed plan.

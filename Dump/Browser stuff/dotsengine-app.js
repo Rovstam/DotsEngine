@@ -70,7 +70,17 @@ const VIS = {
   ONSET_SCAN_STEP_S: 0.01,   // onset scan step between two drawn frames
   ONSET_SCAN_MAX_S: 0.25,
   JUMP_RESET_S: 0.5,         // a time jump larger than this (a seek) clears the pulses
-  DT_MAX_S: 0.1
+  DT_MAX_S: 0.1,
+  SCOPE_CYCLES_MIN: 3,       // Scope mode: cycles shown across the width at WAVE_HZ_MIN
+  SCOPE_CYCLES_MAX: 16,      // ... and at WAVE_HZ_MAX
+  SCOPE_DRIFT_PER_HZ: 0.001, // pattern travel speed in cycles/second per Hz of the source's centroid (slowed down to be visible)
+  SCOPE_DRIFT_MIN_HZ: 0.15,  // slowest travel speed, so low sources still visibly move
+  SCOPE_DRIFT_MAX_HZ: 8,     // fastest travel speed, kept well below the frame rate to avoid strobing
+  SCOPE_DIR: 1,              // 1 = pattern travels left to right, -1 = right to left
+  SCOPE_ATTACK_MS: 25,       // live level smoothing
+  SCOPE_RELEASE_MS: 140,
+  SCOPE_HARMONIC: 0.12,      // second harmonic mixed into tonal waves so they are not pure sines
+  SCOPE_JITTER_HZ: 2.5       // slow shimmer of the noise on rough sources
 };
 
 const dropZone = document.getElementById('dropZone');
@@ -98,7 +108,7 @@ let analysis = null;
 let busy = false;
 let cast = null;
 let castFrame = null;
-let viewMode = 'wave';
+let viewMode = 'scope';
 let dirty = true;
 let lastDrawnT = -1;
 let lastFrameWall = 0;
@@ -118,6 +128,9 @@ let laneCycles = null;
 let lanePhase0 = null;
 let laneRough = null;
 let laneLine = null;
+let laneLive = null;
+let laneScopeCycles = null;
+let laneDrift = null;
 let viewW = 0;
 let viewH = 0;
 let running = false;
@@ -225,6 +238,9 @@ function ensureLanes() {
     lanePhase0 = new Float32Array(n);
     laneRough = new Float32Array(n);
     laneLine = new Float32Array(n);
+    laneLive = new Float32Array(n);
+    laneScopeCycles = new Float32Array(n);
+    laneDrift = new Float32Array(n);
     const relFlat = relativeRange(cast.sources.map(function (src) { return src.features.flatness; }));
     const relSust = relativeRange(cast.sources.map(function (src) { return src.features.sustain; }));
     const logLo = Math.log(VIS.WAVE_HZ_MIN);
@@ -234,6 +250,8 @@ function ensureLanes() {
       const hz = Math.min(Math.max(src.features.centroidHz, VIS.WAVE_HZ_MIN), VIS.WAVE_HZ_MAX);
       const k = (Math.log(hz) - logLo) / (logHi - logLo);
       laneCycles[s] = VIS.WAVE_CYCLES_MIN + (VIS.WAVE_CYCLES_MAX - VIS.WAVE_CYCLES_MIN) * k;
+      laneScopeCycles[s] = VIS.SCOPE_CYCLES_MIN + (VIS.SCOPE_CYCLES_MAX - VIS.SCOPE_CYCLES_MIN) * k;
+      laneDrift[s] = Math.min(Math.max(src.features.centroidHz * VIS.SCOPE_DRIFT_PER_HZ, VIS.SCOPE_DRIFT_MIN_HZ), VIS.SCOPE_DRIFT_MAX_HZ);
       lanePhase0[s] = 2 * Math.PI * ((src.id * 0.6180339887) % 1);
       laneRough[s] = VIS.ROUGH_MIN + (VIS.ROUGH_MAX - VIS.ROUGH_MIN) * relFlat(src.features.flatness);
       laneLine[s] = VIS.LINE_MIN_PX + (VIS.LINE_MAX_PX - VIS.LINE_MIN_PX) * relSust(src.features.sustain);
@@ -415,6 +433,120 @@ function drawWaves(t, laneH) {
   }
 }
 
+// Scope mode helpers. The level shown is the live level at the current song time, lightly smoothed.
+function updateLive(dt) {
+  const a = 1 - Math.exp(-dt / (VIS.SCOPE_ATTACK_MS / 1000));
+  const r = 1 - Math.exp(-dt / (VIS.SCOPE_RELEASE_MS / 1000));
+  for (let s = 0; s < laneLive.length; s++) {
+    const lv = castFrame.entities[s].level;
+    if (dt <= 0) {
+      laneLive[s] = lv;
+    } else {
+      laneLive[s] += (lv - laneLive[s]) * (lv > laneLive[s] ? a : r);
+    }
+  }
+}
+
+// Same running-peak normalization as updatePeaks, fed by the live level instead of a window of levels.
+function updatePeaksLive(dt) {
+  const release = 1 - Math.exp(-dt / VIS.NORM_RELEASE_S);
+  const lo = VIS.NORM_FLOOR * 0.6;
+  for (let s = 0; s < laneLive.length; s++) {
+    const m = laneLive[s];
+    if (m >= lanePeak[s]) {
+      lanePeak[s] = m;
+    } else if (dt > 0) {
+      lanePeak[s] += (m - lanePeak[s]) * release;
+    }
+    let f = (lanePeak[s] - lo) / (VIS.NORM_FLOOR - lo);
+    f = f < 0 ? 0 : (f > 1 ? 1 : f);
+    laneFade[s] = f * f * (3 - 2 * f);
+  }
+}
+
+function noiseAt(nb, pos) {
+  const L = VIS.NOISE_LEN;
+  const i0 = Math.floor(pos);
+  const fr = pos - i0;
+  const a = nb + (((i0 % L) + L) % L);
+  const b = nb + ((((i0 + 1) % L) + L) % L);
+  return laneNoise[a] + (laneNoise[b] - laneNoise[a]) * fr;
+}
+
+// Scope: a short, fixed window per lane that shows the live signal, like an oscilloscope. The number of cycles
+// on screen follows the source's frequency, the pattern travels at a speed proportional to that frequency,
+// and the height is the current level. The phase depends only on song time, so it freezes on pause.
+function drawScopes(t, laneH) {
+  const n = laneLive.length;
+  const cols = Math.max(Math.ceil(viewW / VIS.WAVE_SAMPLE_PX), VIS.SCOPE_CYCLES_MAX * VIS.MIN_PTS_PER_CYCLE + 1);
+  const half = laneH * VIS.LANE_HALF_FRAC;
+  const twoPi = Math.PI * 2;
+  const tp = VIS.TAPER_FRAC;
+  const inSong = t >= 0 && t <= cast.duration;
+  ctx2d.lineJoin = 'round';
+  ctx2d.lineCap = 'round';
+  for (let s = 0; s < n; s++) {
+    const color = BAND_PALETTE[s % BAND_PALETTE.length];
+    const cy = (s + 0.5) * laneH;
+    const cyc = laneScopeCycles[s];
+    const travel = laneDrift[s] * VIS.SCOPE_DIR * t;
+    const rough = laneRough[s];
+    const ph0 = lanePhase0[s] / twoPi;
+    const nb = s * VIS.NOISE_LEN;
+    const pulse = lanePulse[s];
+    const amp0 = inSong ? dispLevel(s, laneLive[s]) * half * (1 + VIS.PULSE_BOOST * pulse) : 0;
+    const lw = laneLine[s];
+
+    ctx2d.strokeStyle = color;
+    ctx2d.globalAlpha = VIS.CENTER_ALPHA;
+    ctx2d.lineWidth = 1;
+    ctx2d.beginPath();
+    ctx2d.moveTo(0, cy);
+    ctx2d.lineTo(viewW, cy);
+    ctx2d.stroke();
+
+    ctx2d.beginPath();
+    for (let c = 0; c < cols; c++) {
+      const xn = c / (cols - 1);
+      const pc = cyc * xn - travel + ph0;
+      const ph = twoPi * pc;
+      let edge = 1;
+      if (xn < tp) {
+        edge = xn / tp;
+      } else if (1 - xn < tp) {
+        edge = (1 - xn) / tp;
+      }
+      edge = edge * edge * (3 - 2 * edge);
+      let w = (Math.sin(ph) + VIS.SCOPE_HARMONIC * Math.sin(2 * ph + 0.7)) / (1 + VIS.SCOPE_HARMONIC);
+      if (rough > 0) {
+        const np = pc * VIS.NOISE_PER_CYCLE;
+        const nz = 0.65 * noiseAt(nb, np) + 0.35 * noiseAt(nb, np * 0.37 + t * VIS.SCOPE_JITTER_HZ + 313);
+        w = (1 - rough) * w + rough * (0.55 * w + 0.25 * Math.sin(2.7 * ph + 1.3) + 0.5 * nz);
+        w = w < -1 ? -1 : (w > 1 ? 1 : w);
+      }
+      const x = xn * viewW;
+      const y = cy - amp0 * edge * w;
+      if (c === 0) {
+        ctx2d.moveTo(x, y);
+      } else {
+        ctx2d.lineTo(x, y);
+      }
+    }
+    ctx2d.globalAlpha = Math.min(1, VIS.GLOW_ALPHA * (1 + 2 * pulse));
+    ctx2d.lineWidth = lw * VIS.GLOW_WIDTH_MULT;
+    ctx2d.stroke();
+    ctx2d.globalAlpha = 0.95;
+    ctx2d.lineWidth = lw;
+    ctx2d.stroke();
+    if (pulse > 0.02) {
+      ctx2d.strokeStyle = '#ffffff';
+      ctx2d.globalAlpha = VIS.PULSE_BRIGHT * pulse;
+      ctx2d.stroke();
+    }
+    ctx2d.globalAlpha = 1;
+  }
+}
+
 function drawLabels(laneH) {
   ctx2d.textAlign = 'left';
   ctx2d.fillStyle = '#e6e8ee';
@@ -445,7 +577,11 @@ function drawCast(t, dt, playing) {
   }
   lastT = t;
 
-  if (viewMode === 'envelope') {
+  if (viewMode === 'scope') {
+    updateLive(dt);
+    updatePeaksLive(dt);
+    drawScopes(t, laneH);
+  } else if (viewMode === 'envelope') {
     fillGrid(envLevels, t);
     drawEnvelope(envLevels, laneH, laneH * 0.45, false, 0.8);
   } else {

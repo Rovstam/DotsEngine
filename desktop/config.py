@@ -1,0 +1,57 @@
+"""All tunables for the DotsEngine desktop app."""
+import os
+from pathlib import Path
+
+APP_NAME = "DotsEngine"
+DESKTOP_DIR = Path(__file__).resolve().parent
+LOG_PATH = DESKTOP_DIR / "dotsengine.log"
+
+DATA_ROOT = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / APP_NAME
+CACHE_ROOT = DATA_ROOT / "cache"
+DB_PATH = CACHE_ROOT / "dotsengine.sqlite3"
+SETTINGS_PATH = DATA_ROOT / "settings.json"
+SCHEMA_VERSION = 1
+
+STEM_NAMES = ("drums", "bass", "other", "vocals")
+META_FILE = "meta.json"
+TEMP_PREFIX = ".tmp-"
+FLAC_SUBTYPE = "PCM_24"
+AUDIO_FILTER = "Audio files (*.mp3 *.wav *.flac *.ogg *.aif *.aiff);;All files (*.*)"
+
+MODEL_NAME = "htdemucs"
+SCAN_THREADS = 4
+SCAN_PROVIDER = "cpu"
+SCAN_ESTIMATE_FACTOR = 1.3
+
+AUDIO_BLOCKSIZE = 1024
+AUDIO_LATENCY = "low"
+VOLUME_DEFAULT = 0.8
+SEEK_STEPS = 1000
+
+SCOPE_FPS = 60
+SCOPE_MAX_POINTS = 800
+SCOPE_DECIMATION = 4
+SCOPE_REF_ALPHA = 0.05
+SCOPE_MAX_SEARCH_S = 0.1
+PERIOD_UPDATE_S = 0.25
+PERIOD_ANALYSIS_SAMPLES = 8192
+PERIOD_MIN_HZ = 40.0
+PERIOD_MAX_HZ = 1000.0
+PERIOD_MIN_CORR = 0.3
+GAIN_ATTACK_S = 0.01
+GAIN_RELEASE_S = 2.0
+GAIN_FLOOR = 0.004
+DISPLAY_PEAK = 0.9
+LINE_COLOR = (216, 216, 216)
+LABEL_COLOR = (150, 150, 150)
+GRID_COLOR = (38, 38, 38)
+STEM_COLORS = ((255, 107, 107), (77, 171, 247), (105, 219, 124), (255, 212, 59))
+
+SCOPE_COLUMNS_DEFAULT = 2
+SCOPE_COLUMNS_MIN = 1
+SCOPE_COLUMNS_MAX = 4
+SCOPE_WINDOW_MS_DEFAULT = 30
+SCOPE_WINDOW_MS_MIN = 5
+SCOPE_WINDOW_MS_MAX = 200
+SCOPE_CENTER_DEFAULT = True
+SCOPE_COLORS_DEFAULT = False

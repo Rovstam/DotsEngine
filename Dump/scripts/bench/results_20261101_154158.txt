@@ -1,0 +1,20 @@
+DotsEngine separation benchmark  20261101_154158
+Song: C:\Users\PERSONAL\Music\Blood Drain -Again- (Eltnum Theme).mp3
+Clip: bench/clip.wav, 30.00 s, start 99.01 s, cut with ffmpeg
+Machine: cpu_name=Intel(R) Core(TM) i3-10110U CPU @ 2.10GHz; physical_cores=2; logical_cores=4; ram_total_gb=23.8; os=Windows-10-10.0.19045-SP0; python=3.14.7; onnxruntime=1.31.1; ort_providers=AzureExecutionProvider;CPUExecutionProvider; demucs_onnx=0.3.4
+
+NOTE: Run 1 and run 2 are timed after one unrecorded warm-up per config. The first config downloads model weights (needs internet once), so its warm-up is not representative.
+NOTE: Thread control: demucs-onnx exposes no thread option. Threads are set by replacing demucs_onnx.inference._make_session (SessionOptions.intra_op_num_threads); the value read back from the session is recorded.
+NOTE: Peak RAM = max sum of RSS over this process and its child processes, sampled every 0.2 s.
+NOTE: Wall time covers audio load, resampling, ONNX inference and writing stems. Session creation happens in the warm-up.
+NOTE: RTF = wall seconds / clip seconds. Est. minutes = RTF x song length / 60.
+
+config                      run  status           wall_s     rtf  min@3min  min@4min    peakMB  threads                        stems  error
+a_cpu_2threads_htdemucs     1    ok                48.64   1.621      4.86      6.49      4979  2 (read from session)              4  
+a_cpu_2threads_htdemucs     2    ok                50.81   1.694      5.08      6.77      4978  2 (read from session)              4  
+b_cpu_4threads_htdemucs     1    ok                39.13   1.304      3.91      5.22      4980  4 (read from session)              4  
+b_cpu_4threads_htdemucs     2    ok                44.35   1.478      4.43      5.91      4980  4 (read from session)              4  
+c_dml_htdemucs              1    not available                                                                                        not available: DmlExecutionProvider not in onnxruntime 1.31.1 providers (AzureExecutionProvider, CPUExecutionProvider)
+c_dml_htdemucs              2    not available                                                                                        not available: DmlExecutionProvider not in onnxruntime 1.31.1 providers (AzureExecutionProvider, CPUExecutionProvider)
+d_cpu_4threads_htdemucs_6s  1    ok                35.90   1.197      3.59      4.79      4741  4 (read from session)              6  
+d_cpu_4threads_htdemucs_6s  2    ok                35.60   1.187      3.56      4.75      4741  4 (read from session)              6  
