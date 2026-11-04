@@ -3,5 +3,6 @@
 *.zip
 *.ink
 *.lnk
-desktop/dotsengine.log
-desktop/__pycache__/
+__pycache__/
+*.pyc
+.pytest_cache/

@@ -1,6 +1,8 @@
 """Cache folders: sha256-named stem sets, temporary folders and in-RAM song data."""
+import datetime as dt
 import hashlib
 import json
+import logging
 import os
 import shutil
 import uuid
@@ -11,6 +13,8 @@ import numpy as np
 import soundfile as sf
 
 import config
+
+log = logging.getLogger("dotsengine.cache")
 
 
 @dataclass
@@ -52,10 +56,28 @@ def new_temp_dir(sha):
     return config.CACHE_ROOT / f"{config.TEMP_PREFIX}{sha[:16]}-{uuid.uuid4().hex[:8]}"
 
 
+def quarantine_incomplete(sha):
+    """Move an incomplete final folder aside without deleting it. Returns the new path, or None."""
+    folder = cache_dir(sha)
+    if not folder.exists():
+        return None
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    target = config.CACHE_ROOT / f"{sha}.incomplete-{stamp}"
+    n = 1
+    while target.exists():
+        target = config.CACHE_ROOT / f"{sha}.incomplete-{stamp}-{n}"
+        n += 1
+    os.replace(folder, target)
+    log.warning("quarantined incomplete cache folder: %s -> %s", folder, target)
+    return target
+
+
 def publish(temp_dir, sha):
     final = cache_dir(sha)
     if final.exists():
-        raise FileExistsError(f"cache folder already exists: {final}")
+        if is_complete(sha):
+            raise FileExistsError(f"cache folder already exists: {final}")
+        quarantine_incomplete(sha)
     os.replace(temp_dir, final)
 
 

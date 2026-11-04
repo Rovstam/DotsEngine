@@ -8,6 +8,10 @@ Welcome to **DotsEngine**, a portable engine that listens to a song, discovers t
 
 > **Status:** Task 0.1 is built in `dotsengine.html` (implemented, not run; awaiting owner test). Function names in this guide are planned names; the file uses its own, for example `buildGraph()`, `frameFromAnalysers()` and `draw()`.
 >
+> **Build location (2026-11-03):** the browser builds now live in `Dump/Browser stuff/`: `Dotsengine.html` (Cast, with `dotsengine-engine.js` and `dotsengine-app.js`) and `dotsengine_old.html` (the earlier single-file Band build). Root-path references in Sections 1 to 23 describe the earlier layout. Do not recreate or move these files without the owner.
+>
+> **Desktop apps (2026-11-03):** the active app is `any-instrument/` (Phase 1 provider/cache/job/CLI implemented, not run; no UI), skill `dotsengine-any-instrument`. The archived 4-stem app is `Dump/4 stem separation Hdemucs/`, skill `dotsengine-desktop` (archived). Plan and phases: Section 24.
+>
 > **Product goal (owner's decision):** DotsEngine is an **engine that can be ported anywhere**. The **browser app is the first host**, not the whole product. The product is a host-independent **analysis core** that turns audio into a stream of per-band numbers ("Frames"), plus thin **adapters** per host. Everything in this guide that is specific to the browser (Web Audio nodes, Canvas, Tailwind) belongs to the browser adapter, not the core.
 >
 > **Network AI:** not used. Gemini and any other network AI service are out of scope. A **future, LOW-priority** option is optional AI that runs **locally** on the owner's machine (no network). It must never be required: the engine always works fully without it, and with zero network access (CDN assets excepted, see Section 1, Principle 3). See Task 3.1.
@@ -61,4 +65,4 @@ Load only the files a task needs. For task-based reading, use `.github/skills/do
 | 21. Discovery Core Specification | `guide/21-discovery-core.md` |
 | 22. Evaluation Harness, Lab and Gates | `guide/22-eval-lab-gates.md` |
 | 23. Owner Decision Log | `guide/23-owner-decisions.md` |
-| 24. Desktop Stem Expansion Plan (guitar, piano, automatic presence) | `guide/24-desktop-stem-expansion.md` |
+| 24. Arbitrary Instrument Isolation Plan (any-instrument/, text-queried) | `guide/24-desktop-stem-expansion.md` |

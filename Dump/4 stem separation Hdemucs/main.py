@@ -8,6 +8,7 @@ def setup_logging():
 
     logger = logging.getLogger("dotsengine")
     logger.setLevel(logging.INFO)
+    config.LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     handler = logging.FileHandler(config.LOG_PATH, encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     logger.addHandler(handler)

@@ -1,0 +1,2 @@
+# Phase 1 uses only the Python standard library.
+# The separator has its own environment; see separator/requirements.txt.

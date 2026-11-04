@@ -476,6 +476,9 @@ class MainWindow(QMainWindow):
                                     self.settings["scope_center"], self.settings["scope_line_colors"])
 
     def keyPressEvent(self, event):
+        if event.isAutoRepeat():
+            event.accept()
+            return
         key = int(event.key())
         text = event.text()
         shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
@@ -515,7 +518,11 @@ class MainWindow(QMainWindow):
         if self.job is not None:
             self.cancel_scan()
         if self._loader is not None and self._loader.isRunning():
-            self._loader.wait(5000)
+            if not self._loader.wait(30000):
+                log.warning("close postponed: the loader is still hashing %s", self._loader.path)
+                self.status.showMessage("Still loading the file; close again when it finishes.")
+                event.ignore()
+                return
         if self.player is not None:
             self.player.close()
             self.player = None

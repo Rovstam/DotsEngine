@@ -10,9 +10,10 @@ description: "Use when DotsEngine work touches network access, external scripts 
 - Allowed external loads: the CDN assets the guide names (Tailwind styles, Inter font), and the two local Cast scripts `dotsengine-engine.js` and `dotsengine-app.js` (guide revision note 5.1). The page must stay fully usable if the CDN assets fail (no layout that depends only on them, system-font fallback). Adding any other script, style, font, image or request is an OWNER change; never add one yourself.
 - No `fetch`, `XMLHttpRequest`, beacons, analytics or telemetry. The one allowed network feature is the optional WebSocket sender of Task P.6: default off, only to an address the owner types, sends Frames only, never audio.
 
-## Desktop app exception (desktop/ only, skill dotsengine-desktop)
-- The desktop app may download the htdemucs model once, through demucs-onnx, during a scan. That is its only network use. Any other request, telemetry or cloud service is an OWNER change.
-- Audio never leaves the machine and is never uploaded. The log records file paths, sizes, timings and errors, never audio contents.
+## Desktop app exceptions (archived 4-stem, any-instrument/, separator/)
+- The archived 4-stem app may download the htdemucs model once, through demucs-onnx, during a scan. That is its only network use. Any other request, telemetry or cloud service is an OWNER change.
+- `any-instrument/` has no network code. It starts `separator/run.py` as a subprocess; the owner installs AudioSep and downloads the checkpoint once, outside the app. The separator has no network code either.
+- Audio never leaves the machine and is never uploaded. Logs record file paths, sizes, timings and errors, never audio contents.
 
 ## User data
 - User audio never leaves the page: no uploads, no logging of file contents. Files are read through object URLs or `decodeAudioData` locally.

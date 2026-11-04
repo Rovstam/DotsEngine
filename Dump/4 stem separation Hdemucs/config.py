@@ -4,9 +4,9 @@ from pathlib import Path
 
 APP_NAME = "DotsEngine"
 DESKTOP_DIR = Path(__file__).resolve().parent
-LOG_PATH = DESKTOP_DIR / "dotsengine.log"
 
 DATA_ROOT = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / APP_NAME
+LOG_PATH = DATA_ROOT / "dotsengine.log"
 CACHE_ROOT = DATA_ROOT / "cache"
 DB_PATH = CACHE_ROOT / "dotsengine.sqlite3"
 SETTINGS_PATH = DATA_ROOT / "settings.json"
@@ -26,10 +26,12 @@ SCAN_ESTIMATE_FACTOR = 1.3
 AUDIO_BLOCKSIZE = 1024
 AUDIO_LATENCY = "low"
 VOLUME_DEFAULT = 0.8
+GAIN_RAMP_MS = 8
 SEEK_STEPS = 1000
 
 SCOPE_FPS = 60
 SCOPE_MAX_POINTS = 800
+SCOPE_MAX_CANDIDATES = 32
 SCOPE_DECIMATION = 4
 SCOPE_REF_ALPHA = 0.05
 SCOPE_MAX_SEARCH_S = 0.1

@@ -1,0 +1,7 @@
+# CLI-only dependencies. Install AudioSep's own requirements in separator/AudioSep
+# first, and install CPU torch/torchaudio from the PyTorch CPU index (see README).
+# Pin these after the spike so the environment is reproducible.
+numpy
+scipy
+soundfile
+psutil

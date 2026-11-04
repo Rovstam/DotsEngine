@@ -1,0 +1,5 @@
+.venv/
+AudioSep/
+checkpoints/
+out/
+__pycache__/

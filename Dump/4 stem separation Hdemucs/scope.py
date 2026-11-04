@@ -74,12 +74,17 @@ class StemTracer:
         ok = ((rel >= -H) & (rel < H) & (cross - self.off >= 0)
               & (cross - self.off + self.Wd <= M))
         cand = cross[ok]
+        rel_ok = rel[ok]
+        if cand.size > config.SCOPE_MAX_CANDIDATES:
+            keep = np.argsort(np.abs(rel_ok), kind="stable")[:config.SCOPE_MAX_CANDIDATES]
+            cand = cand[keep]
+            rel_ok = rel_ok[keep]
         if cand.size and self.Wd <= M:
             starts = cand - self.off
             windows = sliding_window_view(d, self.Wd)[starts]
             ref_e = float(np.dot(self._ref, self._ref))
             if ref_e <= _EPS:
-                k = int(np.argmin(np.abs(rel[ok])))
+                k = int(np.argmin(np.abs(rel_ok)))
             else:
                 norms = np.sqrt(np.einsum("ij,ij->i", windows, windows)) + _EPS
                 scores = windows @ self._ref / (norms * math.sqrt(ref_e))

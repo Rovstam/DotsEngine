@@ -1,0 +1,15 @@
+2026-11-01 16:54:24,063 INFO dotsengine.scan: scan started: C:\Users\PERSONAL\Music\Benny Hill Theme.mp3 (sha256 d7903b3f29fa4d2ca494393c70992dbc5b48edba27d42c80258cdc3a23d0b3f2) into C:\Users\PERSONAL\AppData\Local\DotsEngine\cache\.tmp-d7903b3f29fa4d2c-2eee19b5
+2026-11-01 16:58:59,430 INFO dotsengine.ui: scan finished: C:\Users\PERSONAL\Music\Benny Hill Theme.mp3 in 274.5 s
+2026-11-01 16:59:02,151 INFO dotsengine.player: audio output opened: 44100 Hz, latency 92.9 ms
+2026-11-01 17:16:40,977 INFO dotsengine.player: audio output opened: 44100 Hz, latency 92.9 ms
+2026-11-01 17:18:52,630 INFO dotsengine.scan: scan started: C:\Users\PERSONAL\Music\111297_68126_newgrounds_goa_co.mp3 (sha256 ec4d731b5e9ba667f0fefde3edec7b8ec33edc9ec00fc211d02e5b8cc885bd79) into C:\Users\PERSONAL\AppData\Local\DotsEngine\cache\.tmp-ec4d731b5e9ba667-44d0b1cf
+2026-11-01 17:24:25,263 INFO dotsengine.scan: scan cancelled: C:\Users\PERSONAL\Music\111297_68126_newgrounds_goa_co.mp3 (temporary folder removed: True)
+2026-11-01 17:24:36,283 INFO dotsengine.scan: scan started: C:\Users\PERSONAL\Music\Blood Drain -Again- (Eltnum Theme).mp3 (sha256 01ba545066e29c2a61fb1d164df2d280b638f5c1509b3f985664649f8043d0f0) into C:\Users\PERSONAL\AppData\Local\DotsEngine\cache\.tmp-01ba545066e29c2a-890050f1
+2026-11-01 17:29:43,872 INFO dotsengine.ui: scan finished: C:\Users\PERSONAL\Music\Blood Drain -Again- (Eltnum Theme).mp3 in 306.6 s
+2026-11-01 17:29:46,060 INFO dotsengine.player: audio output opened: 44100 Hz, latency 92.9 ms
+2026-11-01 17:36:58,936 INFO dotsengine.scan: scan started: C:\Users\PERSONAL\Music\euro alive.mp3 (sha256 c0669a73be440d1ee84044d2b69b60cbd060a93a636bd2f9cb8dcf609f768279) into C:\Users\PERSONAL\AppData\Local\DotsEngine\cache\.tmp-c0669a73be440d1e-3207f339
+2026-11-01 17:42:38,499 INFO dotsengine.ui: scan finished: C:\Users\PERSONAL\Music\euro alive.mp3 in 338.5 s
+2026-11-01 17:42:40,469 INFO dotsengine.player: audio output opened: 44100 Hz, latency 92.9 ms
+2026-11-01 17:43:21,691 INFO dotsengine.player: audio output opened: 44100 Hz, latency 92.9 ms
+2026-11-01 17:55:27,735 INFO dotsengine.player: audio output opened: 44100 Hz, latency 92.9 ms
+2026-11-01 18:02:32,287 INFO dotsengine.player: audio output opened: 44100 Hz, latency 92.9 ms

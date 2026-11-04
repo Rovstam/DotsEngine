@@ -5,10 +5,10 @@ Before planning or editing, read Section 0 of `dotsengine_portable_engine_guide.
 ## Project at a glance
 
 - DotsEngine: a portable multi-band audio analysis engine. The owner's goal: show music by splitting it automatically into parts that stand in for instruments (low = kick and bass, mid = voice, guitars, keys, high = hats and cymbals), keep each part independent, and let the owner drive anything with the result: visuals, waves, 2D or 3D scenes, or any output that can become video. The browser renderer is only the first output. It must run offline and be portable to other hosts later.
-- Builds: the Cast build (Source Discovery, current direction) is `dotsengine_2.html` plus `dotsengine-engine.js` (pure core) and `dotsengine-app.js` (browser adapter), an owner-authorized exception to Directive 1 (guide revision note 5.1). Check with a file listing whether `dotsengine_2.html` exists before assuming it does. The Band build `dotsengine.html` is a single file, kept unchanged as the fallback. The Lab file `dotsengine_lab.html` is the other exception (guide revision note 18.1). No build step, no npm, no server. The portable core is plain host-independent JavaScript (Directive 4).
+- Builds: the Cast build (Source Discovery, current direction) is `Dotsengine.html` plus `dotsengine-engine.js` (pure core) and `dotsengine-app.js` (browser adapter), an owner-authorized exception to Directive 1 (guide revision note 5.1). It now lives in `Dump/Browser stuff/` (Section 0, 2026-11-03); check the actual path before assuming a root file. The Band build `dotsengine_old.html` is there too, kept unchanged as the fallback. No build step, no npm, no server. The portable core is plain host-independent JavaScript (Directive 4).
 - Network AI is out of scope (no Gemini, nothing online). A future, LOW-priority option is AI that runs locally on the owner's machine; it is never required. The engine runs with zero network access. The only external loads allowed are the CDN assets the guide names (Tailwind, Inter font), and the page must stay usable if they fail.
 - Status lives in the guide: roadmap checkboxes (Section 6) and changelog (Section 17). The code can be ahead of the guide: inspect before editing.
-- There are no scripts, tests or linters. Verification is the owner opening the HTML in a browser and running the built-in self-test (guide Section 14).
+- The web engine has no scripts, tests or linters; verification is the owner opening the HTML in a browser and running the built-in self-test (guide Section 14). `any-instrument/` has headless `unittest` tests with a fake separator; agents may run those.
 
 ## Working rules
 
@@ -21,12 +21,12 @@ Before planning or editing, read Section 0 of `dotsengine_portable_engine_guide.
 - No new external `.js` or `.css` files and no new external script or style loads beyond the exceptions above (Directive 1).
 - Never put secrets, API keys or machine-specific absolute paths in files. User audio is never uploaded anywhere.
 
-## Desktop app scope (desktop/)
-- `desktop/` is a separate Windows Python 3.14 app (PySide6, CPU only). It is not the web engine: the web rules in this file (single-file build, Directives 1 to 14, Frame contract, Band, Cast and Lab files) do not apply inside it. Its rules live in skill `dotsengine-desktop`.
-- Its only network use is the one-time htdemucs model download by demucs-onnx during a scan. User audio is never uploaded. No browser technology there.
-- It stays in `desktop/` (owner decision, 2026-11-01).
-- Desktop stem expansion plan (owner request, plan only, not implemented): `guide/24-desktop-stem-expansion.md`.
-- Agents still never run, install or test anything in `desktop/`.
+## Desktop apps (any-instrument/ active; 4-stem archived)
+- Active app: `any-instrument/`. It is the arbitrary-instrument, text-queried app (Python 3.14, standard library only in Phase 1). It is not the web engine: the web rules in this file (single-file build, Directives 1 to 14, Frame contract, Band, Cast and Lab files) do not apply inside it. Its rules live in skill `dotsengine-any-instrument`.
+- Phase 1 is the provider boundary, query-keyed cache, job runner and CLI. There is no UI yet. The model runs only in the separate `separator/` environment; the app starts it as a subprocess. User audio is never uploaded.
+- Archived 4-stem app: `Dump/4 stem separation Hdemucs/` (previously `desktop/`). It is the speed fallback, not the active app; skill `dotsengine-desktop` is marked archived. Do not edit it unless the owner asks.
+- Arbitrary instrument isolation plan and phases: `guide/24-desktop-stem-expansion.md`. The owner-run AudioSep spike is in `separator/`; read `separator/README.md`.
+- Agents never run, install or test `separator/`, AudioSep or the archived app. Agents may run the headless `any-instrument/tests/`.
 
 ## Owner overrides (highest priority: these win over any conflicting line in this file, in the skills and in the agent files)
 
@@ -51,7 +51,7 @@ The loop is Reviewer -> Implementer -> Reviewer -> ... The owner is not asked in
 
 ## Token and scope policy (owner rule)
 
-- **Run nothing on your own.** No browser, servers, scripts, installs or builds. Read-only `git status` and `git diff --stat` are fine. The owner opens the file and runs the self-test. The Purger alone may run the read-only commands listed in its definition.
+- **Run nothing on your own.** No browser, servers, installs or builds. Read-only `git status` and `git diff --stat` are fine. The owner opens the file and runs the self-test. The Purger alone may run the read-only commands listed in its definition. Exception: the headless `any-instrument/tests/` may be run; they use a fake separator and no model.
 - **Never install anything or add a dependency or CDN script on your own.** If something seems needed, report one line: what, why, exact version, source.
 - **No extra features.** New features, controls, render modes and effects are OWNER changes. Mention a useful idea in one line. Outside tools worth mentioning (FluCoMa, SuperCollider) are listed in `dotsengine-workflow`, "Useful outside tools".
 - **Read once.** This file is already in your context: never read it again. If the guide, a skill or a code range was already read in this chat (including by the previous agent before a handoff), do not read it again; read only what is new or edited since. Load `dotsengine-workflow` plus only the skills the task touches.

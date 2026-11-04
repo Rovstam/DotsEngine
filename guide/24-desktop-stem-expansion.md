@@ -1,136 +1,177 @@
-## 24. Desktop Stem Expansion Plan (guitar, piano, automatic presence)
+## 24. Arbitrary Instrument Isolation Plan (any-instrument/, text-queried)
 
-> **Status:** Plan only, 2026-11-03. Not implemented, not run. Owner request: "incorporate an auto stem tool that finds any instrument in songs, starting with basic ones". This section is the plan for `desktop/` only. The web rules in Sections 1 to 23 do not apply inside `desktop/`; skill `dotsengine-desktop` remains the implementation rule set. No code, model or dependency is added by this plan.
+> **Status:** The owner archived the working 4-stem app in `Dump/4 stem separation Hdemucs/` on 2026-11-03. The active app is **`any-instrument/`**; skill `dotsengine-any-instrument` is the rule set and `dotsengine-desktop` is marked archived. Phase 1 (provider boundary, query-keyed cache, threaded job runner, CLI) is **implemented, not run**; 19 headless tests pass with a fake separator. There is no UI. The owner-run spike scaffold (`separator/run.py`, `separator/README.md`) exists but has not been installed or run; no model has been tested. Owner goal: isolate **arbitrary instruments** from a song, not a fixed set of stems. The earlier six-stem plan is demoted to an optional fast fallback and is not a prerequisite.
 
-### 24.1 Scope and honest promise
+### 24.0 Archived 4-stem baseline (owner-confirmed 2026-11-01)
 
-The first release is **automatic stem expansion**, not true arbitrary instrument separation.
+The archived app in `Dump/4 stem separation Hdemucs/` is a working 4-stem Demucs separator, not a plan:
 
-- The separator is `htdemucs_6s` through `demucs-onnx`. It produces six model stems: drums, bass, other, vocals, guitar and piano.
-- "Automatic" means: the app runs the model, decides which stems are actually present in the song, and shows only those by default. The owner does not tick an instrument list.
-- The model's `other` stem stays a catch-all for keys, strings, synths and effects that the model does not name. It is labelled honestly, for example "Other (keys/strings/FX)".
-- The app does **not** find arbitrary instruments such as saxophone, flute or a named synth. Those need a later provider (24.6). Overlapping instruments, chords and reverb can still bleed between stems.
-- No network and no audio upload. The only network use remains the one-time model weight download by `demucs-onnx`.
-- No new package: `demucs-onnx 0.3.4` already exposes `htdemucs_6s`. The benchmark in `Dump/scripts/bench/` measured six stems on this machine at about 1.2x realtime and about 4.7 GB peak RAM for a 30 s clip.
+- Python 3.14, PySide6, CPU only, Windows; source files now in `Dump/4 stem separation Hdemucs/`.
+- `demucs-onnx 0.3.4` runs `htdemucs` and writes `drums`, `bass`, `other` and `vocals` as 24-bit FLAC plus `meta.json`.
+- Separation runs in a spawned worker process; results are published from a `.tmp-` folder with `os.replace`.
+- Cache: `%LOCALAPPDATA%\DotsEngine\cache\<sha256>\`. The database is an index only; the cache is the source of truth.
+- Playback sums the four stems; the scope grid shows one lane per stem.
+- Owner result, 2026-11-01: install, start, scan progress, playback and the scope grid all worked.
+- Known limits: each song is held fully in RAM (about 640 MB for 5 minutes, about 1.3 GB for 10 minutes); stems keep the source sample rate; the scan bar is an estimate, not a measured percentage.
 
-### 24.2 Current code facts this plan depends on
+### 24.1 Goal and honest scope
 
-- `desktop/config.py` has one fixed `STEM_NAMES` tuple with four names.
-- `desktop/scan.py` writes only the names in that tuple and records them in `meta.json`.
-- `desktop/cache.py` treats a cache hit as all four fixed stems plus `meta.json`; cache folders are named by the source file SHA-256 only.
-- `desktop/db.py` stores arbitrary stem names, but the current writer passes the four fixed names.
-- `desktop/ui.py` builds four mute/solo rows and keys 1 to 4 once, at startup.
-- `desktop/player.py` and `desktop/scope.py` already accept a list of stems, so the main fixed-count assumptions are in config, cache, scan and the UI controls.
+The app must let the owner name an instrument or sound and isolate it from the mix:
 
-### 24.3 Phase 1: make the stem set data-driven
+- "saxophone"
+- "electric guitar"
+- "piano"
+- "female vocal"
+- "cello"
+- any other text description the model accepts
 
-This phase adds no new instrument by itself and must keep every existing 4-stem song working.
+This is **language-queried audio source separation** (open-vocabulary separation), not fixed stem separation. The model is asked for a target described in words and returns the target plus the residual.
 
-1. `desktop/config.py`
-   - Replace the single `STEM_NAMES` tuple with model profiles:
-     - `htdemucs`: drums, bass, other, vocals
-     - `htdemucs_6s`: drums, bass, other, vocals, guitar, piano
-   - Add `DEFAULT_MODEL` (recommended `htdemucs_6s`) and keep the 4-stem profile selectable.
-   - Add the presence-analysis thresholds in Phase 2 here; no magic numbers in other modules.
-2. `desktop/cache.py`
-   - Read each song's stem list from `meta.json`, not from a global tuple.
-   - Make the cache key profile-aware. Recommended: `<sha>-<profile>` for new scans, so `<sha>` remains the readable legacy 4-stem folder. No cache folder is deleted, moved or overwritten.
-   - Add the stem names and presence data to the in-RAM `Song` value.
-   - A cache hit must match the profile and the exact stem files listed in that song's `meta.json`.
-3. `desktop/scan.py`
-   - `ScanJob` takes the selected model profile.
-   - Write every stem the model returns, in the profile's order; fail visibly if an expected stem is missing.
-   - Record `profile`, `stems`, `model_name`, `model_version` and the presence block in `meta.json`.
-   - Keep the existing temporary-folder publish rule: write only to `.tmp-`, then `os.replace` into place.
-4. `desktop/db.py`
-   - Keep schema version 1. Pass the dynamic stem names to `record_song`; store the profile in the existing `model` column. The cache remains the source of truth.
-5. `desktop/ui.py`
-   - Build the mute/solo controls from the loaded song's stem list, not once from `config.STEM_NAMES`.
-   - Reset mute/solo state when the song changes.
-   - Extend the keys from 1 to 4 to 1 to 9 (and Shift+1 to Shift+9), mapped to the loaded stem order.
-   - Use a wrapping or grid layout so six controls fit at the default window size.
-6. Old songs
-   - A cached 4-stem song opens normally and keeps its four controls.
-   - Add a small "Rescan with extended stems" action for those songs. It writes a new profile-specific cache folder and leaves the old one intact.
+What is promised:
 
-**Acceptance:** an old 4-stem song opens from cache; a new scan writes six FLAC files and a six-name `meta.json`; reopening is a cache hit; cancel still removes only the scan's own temporary folder; keys mute and solo the correct stem.
+- Arbitrary text queries, not a fixed instrument list.
+- An isolated target file, a residual file, and playback controls.
+- The query is cached, so reopening the same song and query is instant.
+- Offline after the one-time weight download; audio is never uploaded.
 
-### 24.4 Phase 2: automatic presence detection
+What is not promised:
 
-The "auto" part is the app's decision about which separated stems are actually used in the song.
+- Perfect isolation. Similar instruments, heavy overlap, chords, reverb and orchestra-like mixes remain hard.
+- One query per physical instrument. A query returns the content the model associates with the description, which can include bleed.
+- Real-time processing on this machine. The first job is to measure the real cost.
 
-1. Add `desktop/instruments.py`, a pure-NumPy module with no Qt and no audio-device access. It analyzes the separated stems after the model run:
-   - mono mix of each stem;
-   - short RMS windows, starting at 50 ms;
-   - active ratio over the song, active duration, integrated RMS and peak;
-   - a `present` flag and a confidence in the range 0 to 1;
-   - optional measured features for future labels: spectral centroid and percussiveness.
-2. Starting thresholds, all in `desktop/config.py` and owner-tunable:
-   - absolute floor: -60 dBFS;
-   - relative floor: -40 dB below the summed mix;
-   - minimum active time: 0.5 s;
-   - minimum active ratio: 0.01.
-   A stem is present when it clears the floor and the active-time test. These are starting values, not measured truth; the owner tunes them after listening.
-3. `desktop/scan.py` calls the analyzer and writes a `presence` block into `meta.json`, for example:
-   `{"drums": {"present": true, "confidence": 0.99, "active_ratio": 0.98, "rms_db": -12.4}, ...}`.
-4. `desktop/ui.py`
-   - Show only `present` stems by default: controls and scopes.
-   - Show a status line such as "Detected: drums, bass, vocals, guitar".
-   - Add a settings checkbox "Show silent stems" (default off) so a false negative can still be inspected.
-   - Do not hard-mute a hidden stem by default. It stays in the playback sum (normally silent), and the checkbox reveals its controls. This avoids changing the mix when the detector is wrong.
+The fixed 4-stem and 6-stem Demucs paths are **fallbacks for speed**, not the product goal.
 
-**Acceptance:** a song with no guitar or piano hides those stems; an audible guitar or piano appears with a confidence; a song with only vocals and piano hides drums and bass; the six-stem sum still matches the mix; a cache hit reuses the stored presence data without rescanning.
+### 24.2 Candidate models (checked 2026-11-03)
 
-### 24.5 Phase 3: quality and tuning gate
+| Candidate | What it gives | Cost and constraints | Role |
+| --- | --- | --- | --- |
+| **AudioSep** ("Separate Anything You Describe") | Open-domain language-queried separation; its demo includes saxophone, flute, guitar, cello, violin, trumpet and more. | PyTorch; 32 kHz; chunked inference supported. Code is MIT; the demo weights checked are Apache-2.0. The official checkpoint's license must be confirmed. CPU is plausible but unmeasured. | **First candidate.** Test it before the UI or any quality claim. |
+| **SAM Audio** (Meta, 2025) | Text, visual and span prompts; state-of-the-art general and musical-instrument separation. | Weights are gated on Hugging Face; SAM License; Python >= 3.11; CUDA recommended. Likely too heavy for this i3 CPU. | **Quality reference / later option** if access and hardware allow. |
+| CodecSep, FlowSep2, OmniSep, ZeroSep | Lighter or newer research directions for text-queried separation. | Not yet a safe production baseline; check code, weights and license first. | Watch list only. |
 
-`htdemucs_6s` adds instrument names but is not guaranteed to separate guitar and piano better than the 4-stem model separates its four. This phase decides the default.
+The machine is an Intel i3-10110U, 2 cores / 4 threads, no usable GPU, 24 GB RAM, Python 3.14. PyTorch may not support Python 3.14; assume a **separate Python 3.11 or 3.12 environment** for the separator.
 
-1. A/B the 4-stem and 6-stem outputs on three to five owner-chosen songs: one without guitar/piano, one with guitar, one with piano, and one dense mix.
-2. Listen for bleed and artifacts in guitar, piano and `other`, not only for whether the stem is audible.
-3. Tune the presence thresholds using the stats written to `meta.json`. Record the chosen values in `desktop/config.py`.
-4. Measure full-song scan time, peak RAM and cache size. Update `SCAN_ESTIMATE_FACTOR` only from measurements; the current estimate is 1.3x song length.
-5. Decide the default:
-   - if the owner accepts the 6-stem quality, keep `htdemucs_6s` as the default and `htdemucs` as the fallback;
-   - if not, keep `htdemucs` as the default and make 6-stem an explicit "Extended" option.
-6. Update `desktop/README.txt` for the new key range and the presence behaviour.
+### 24.3 Phase 0: feasibility spike (the model gate)
 
-**Acceptance:** the owner's listening test accepts the guitar and piano quality, or the default stays 4-stem; the estimate is honest; disk and RAM costs are recorded.
+Phase 0 remains the gate for the model choice, the UI and every quality claim. The owner authorized the Phase 1 provider/cache/job/CLI work before the spike result, so that code exists; it does **not** claim AudioSep works or is fast enough.
 
-### 24.6 Phase 4: "any instrument" beyond the six (later)
+1. Create a separate environment outside `any-instrument/` for the separator, for example `separator/` with Python 3.11 or 3.12 and PyTorch. The scaffold is already there (`separator/README.md`, `separator/run.py`, `separator/requirements.txt`); install into `separator/.venv`. Do not put PyTorch into the any-instrument app's Python 3.14 environment.
+2. Prepare three or four 15 to 30 second clips: one with saxophone, one with electric or acoustic guitar, one with piano, one dense mix.
+3. Run AudioSep with several text queries per clip. Use short noun phrases: "saxophone", "electric guitar", "piano", "female vocal".
+4. Measure:
+   - wall time per clip and per query;
+   - peak RAM;
+   - quality by ear: target audible, bleed, artifacts, residual;
+   - model load time and disk size;
+   - the exact license of the checkpoint.
+5. If access is available, run the same test with `sam-audio-small` or `sam-audio-base` and compare. Do not start with `sam-audio-large` on CPU.
+6. Decision gate (numeric, pinned now):
+   - **Preferred pass:** one 30 s clip and one query in **60 s or less** (2x realtime), peak RAM **8 GB or less**, and the named instrument is clearly audible with acceptable bleed.
+   - **Conditional pass:** 30 s clip and one query in **150 s or less** (5x realtime), peak RAM **12 GB or less**, and the owner accepts the quality. Continue to Phase 1, but show the measured time in the UI and warn that long songs are slow.
+   - **Fail:** more than **300 s** (10x realtime), peak RAM above **20 GB**, or the target is not recognizable. Do not build a slow UI. Stop and decide between a GPU machine, an external provider, or a lighter future model.
+   - Record the exact wall time, peak RAM and clip length in this section after the spike. A claim without a number is not a pass.
 
-A saxophone, flute or named synth is not a `htdemucs_6s` class. Do not claim otherwise.
+### 24.4 Phase 1: external separator provider (implemented, not run)
 
-- Add a separator-provider boundary: a provider returns a mapping of stem name to audio plus a confidence, and the current Demucs path is one provider.
-- A text-queried separator such as AudioSep can later be an optional offline provider or an external tool whose output is imported with a manifest. It needs PyTorch, large weights, a license review and a CPU-cost measurement on this machine.
-- Source-discovery/NMF can later produce extra entities or labels without producing clean audio; that is a different output from a stem.
-- No work on this phase until the six-stem path is accepted and the owner asks for it.
+The app stays on Python 3.14. The separator is a separate process in `separator/` with its own Python 3.11/3.12 environment. It is never imported by `any-instrument/`.
 
-### 24.7 Owner decisions
+- `separator/run.py` is the CLI contract: `--input`, `--query`, `--out`, `--audiosep-dir`, `--checkpoint`, `--config`, `--device`. It prints one JSON stage object per line and writes `target.flac`, `residual.flac` and `meta.json`.
+- `any-instrument/any_instrument/providers.py` is the provider boundary. `CliProvider` starts the separator with `config.SEPARATOR_PYTHON` (never the app's Python 3.14 interpreter), parses stage lines, drains stderr in a thread, supports cancel and timeout, and verifies all three output files. `ProviderError` and `ProviderCancelled` are the error contract.
+- `any-instrument/any_instrument/cache.py`: query-keyed cache, atomic publish, incomplete-folder quarantine.
+- `any-instrument/any_instrument/jobs.py`: one `SeparationJob` per query. It hashes the source, checks the cache, runs the provider into a `.tmp-` folder, publishes with one rename, and removes only its own temp folder on error or cancel.
+- `any-instrument/any_instrument/cli.py` and `any-instrument/cli.py`: `--check` for paths and a one-shot `--input`/`--query` run.
+- Cache key: `(source_sha, model, normalized_query, parameters)`. `parameters` includes provider, model, checkpoint and AudioSep config; device is excluded. Never overwrite a complete cache folder.
+- A provider boundary keeps the app independent of the model: AudioSep first, SAM Audio later if it becomes practical.
+- **Sample-rate contract:** AudioSep infers at 32 kHz. Resample `target` and `residual` back to the source rate before writing them, and keep them sample-aligned and the same length. A quick check must confirm `target + residual` reconstructs the mix closely; otherwise playback and the scopes drift against the original.
+- No PyTorch or model code inside `any-instrument/`. The separator environment and weights stay in `separator/`.
 
-1. **Default model:** recommend `htdemucs_6s`, with `htdemucs` kept as a configurable fallback. Final choice after the Phase 3 A/B.
-2. **Cache upgrade:** recommend profile-specific cache folders (`<sha>-<profile>`). Existing `<sha>` folders stay readable and are never deleted or overwritten.
-3. **Meaning of "any instrument":** recommend six model classes plus automatic presence filtering first; arbitrary instrument separation is Phase 4.
-4. **Hidden stems:** recommend keeping the audio in the playback sum and hiding only the controls and scopes, with "Show silent stems" available.
+### 24.5 Phase 2: query UI (not built)
 
-### 24.8 Verification (owner-run)
+Target location: `any-instrument/any_instrument/ui.py` (not created). Do not start it before the Phase 0 result or an explicit owner override.
 
-Agents never run the desktop app. The status remains `implemented, not run` until the owner reports a result. The owner checks:
+- A text field: "Instrument or sound to isolate", with examples.
+- An "Isolate" button, a progress bar with cancel, and the measured time once finished.
+- The result appears as two sources: **Target** and **Residual**, with mute, solo and scopes.
+- The owner can queue more queries; each becomes another target/residual pair.
+- Free text is always allowed. No fixed instrument dropdown is required.
+- Cached queries load instantly and show the stored model and query.
+- Errors are visible: model missing, download needed, out of memory, unsupported query, subprocess failure.
 
-1. Open a song with no guitar or piano. Expected: only the four basic stems and their scopes; no empty guitar/piano rows.
-2. Open a song with an audible guitar. Expected: the guitar row appears with a confidence; it can be muted and soloed.
-3. Open a piano-led song. Expected: the piano row appears, and drums/bass are hidden when absent.
-4. Reopen a scanned song. Expected: cache hit, no model run, same detected stems.
-5. A/B the same 30 s clip with the 4-stem and 6-stem profiles. Expected: a clear listening decision for Phase 3, not an automatic claim that six is better.
+### 24.6 Phase 3: automatic instrument discovery (optional)
 
-Failure looks like: all six stems always visible (thresholds too low); an audible guitar hidden (thresholds too high); the mix changes when a stem is hidden (gain mapping wrong); an old 4-stem song fails to open (cache key or `meta.json` bug); a rescan overwrites the old folder (publish rule broken).
+If the owner wants the app to suggest instruments instead of typing them:
 
-### 24.9 Expected file changes
+- Run a **vocabulary sweep** on a short excerpt, not the full song.
+- The vocabulary is a configurable list of common instrument names plus free text; it is a convenience, not a limit.
+- For each query, measure target energy and exclusivity against the other queries.
+- Show the candidates above a threshold with a confidence.
+- Run full-song isolation only for the instruments the owner selects.
+- Be honest: this is a ranked prompt sweep, not proof that the instrument is present or cleanly separable.
 
-- `desktop/config.py`: model profiles, default model, presence thresholds.
-- `desktop/cache.py`: dynamic stems, profile-aware cache key, `Song` fields.
-- `desktop/scan.py`: dynamic model output, presence block in `meta.json`.
-- `desktop/db.py`: dynamic stem names, no schema change.
-- `desktop/ui.py`: dynamic controls, 1-9 keys, detected/inactive stem display, rescan action.
-- `desktop/instruments.py`: new pure-NumPy presence analysis.
-- `desktop/README.txt`: keys, model note, presence behaviour.
-- No change to `desktop/requirements.txt` for Phases 1 to 3.
+### 24.7 Phase 4: multiple instruments from one song
+
+- Run queries sequentially on the residual: isolate A, then isolate B from what remains, and so on.
+- Store each target and the final residual.
+- Let the owner choose the order; order changes the result.
+- Warn when two queries isolate overlapping content.
+- Cache each step by source, model, query and step index.
+
+### 24.8 Evaluation
+
+Agents do not run the archived app or the separator; headless `any-instrument/tests/` are allowed and use a fake separator. The owner evaluates real audio.
+
+- Target: the named instrument is clearly audible and the residual removes most of it.
+- Bleed: other instruments or vocals are not dominant in the target.
+- Artifacts: no obvious holes, pumping, metallic noise or severe level loss.
+- Prompt sensitivity: "saxophone" and "alto saxophone" should behave predictably.
+- Cost: record wall time, peak RAM and disk size per query.
+- If ground-truth stems exist, report SI-SDR or a similar metric; otherwise owner listening is the evidence.
+- Status stays `implemented, not run` until the owner reports a result.
+
+### 24.9 Decisions
+
+1. **Model order:** test AudioSep first because it is the realistic CPU candidate; test SAM Audio only if access and hardware allow.
+2. **Runtime:** separate Python 3.11/3.12 environment and a subprocess CLI; no PyTorch in `any-instrument/`.
+3. **Product scope:** text-queried arbitrary instrument isolation. The vocabulary sweep is optional; the fixed Demucs stems are fallbacks.
+4. **Cache:** keyed by source, model, normalized query and parameters; profile-specific folders, no deletion.
+5. **UI:** target plus residual per query, with free-text input and cached results. The active app is `any-instrument/`; the UI is Phase 2 and not built.
+
+### 24.10 Non-goals
+
+- No claim of perfect or true instrument separation.
+- No fixed six-stem path as a prerequisite.
+- No network call at runtime and no audio upload.
+- No new dependency in `any-instrument/requirements.txt` for this plan; the separator environment is separate.
+- **Existing documented exception:** the archived 4-stem app already uses `demucs-onnx` and downloads `htdemucs` weights once. Directive 14 is written for the web core/app; `dotsengine-desktop` and `.github/copilot-instructions.md` exempt the archived app from it. Do not "fix" the working app by removing the model. New model runtimes still stay outside `any-instrument/`.
+
+### 24.11 Files (Phase 1 implemented)
+
+- `separator/`: **scaffold exists** (`README.md`, `run.py`, `requirements.txt`, `.gitignore`). It is owner-run, not imported by `any-instrument/`; its environment and checkpoint license stay here. The CLI writes `target.flac`, `residual.flac` and `meta.json`.
+- `any-instrument/any_instrument/config.py`: separator path, model, cache root, timeout.
+- `any-instrument/any_instrument/providers.py`: provider protocol and `CliProvider`.
+- `any-instrument/any_instrument/cache.py`: query-keyed cache, publish, quarantine.
+- `any-instrument/any_instrument/jobs.py`: `SeparationJob`.
+- `any-instrument/any_instrument/cli.py` and `any-instrument/cli.py`: CLI harness and launcher.
+- `any-instrument/tests/`: headless `unittest` with a fake separator.
+- `any-instrument/README.md`, `any-instrument/requirements.txt`.
+- Future: `any-instrument/any_instrument/ui.py` (Phase 2, not created).
+- `guide/24-desktop-stem-expansion.md`: this plan; update after the spike with measured numbers.
+
+### 24.12 Known archived-app issues (review, 2026-11-03)
+
+These apply to the archived 4-stem app in `Dump/4 stem separation Hdemucs/`, not to `any-instrument/`.
+
+Safe fixes applied before it moved: seek is no longer overwritten by the audio callback; held keys do not auto-repeat; the scope keeps at most `SCOPE_MAX_CANDIDATES` crossings nearest the playhead; the database uses `ON CONFLICT DO UPDATE` instead of `INSERT OR REPLACE`; the log lives under `%LOCALAPPDATA%\DotsEngine`; the close wait is 30 s and postpones the close instead of crashing; `psutil` priority is guarded; mute/solo use an 8 ms gain ramp and output is clamped to ±1.0.
+
+**Directive 5 note:** `cache.discard_temp` is the one app-level removal. It refuses any path without the `.tmp-` prefix and removes only the job's own temporary folder. It is a guarded app action, not an agent deletion; finished cache folders are never removed.
+
+**Incomplete-cache quarantine (owner-authorized 2026-11-03):** if `<sha>` exists but `is_complete()` is false, `publish()` renames it to `<sha>.incomplete-<timestamp>` and then publishes the new scan. Nothing is deleted; the old folder stays inspectable until the owner removes it.
+
+Owner decisions still open:
+
+1. **Real limiter.** The ±1.0 clamp prevents out-of-range output but is hard clipping, not a limiter. A lookahead limiter is a later quality change.
+2. **48 kHz test.** `demucs-onnx` already resamples the output back to the source rate, so the earlier "48 kHz is mislabeled" concern is **not a bug** in this version. One 48 kHz file should still be opened once to confirm playback speed.
+3. **Database is write-only.** It records scans but nothing reads it; `library_entries` is unused scaffolding. Keep or remove later.
+4. **Packaging.** The archived folder contains `dotsengine.log` and `__pycache__/`. A zip built from the folder (rather than `git archive`) can include them; exclude both when packaging.
+5. **Tests.** The archived app has none. `cache.is_complete`/`publish` and the scope trigger math are headless-testable; add tests before changing those areas again. `any-instrument/` now has its own headless tests.

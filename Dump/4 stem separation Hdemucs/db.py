@@ -53,11 +53,14 @@ def record_song(sha, path, title, duration, model, scanned_at, stem_files):
     """Store a finished scan. stem_files is a list of (stem name, file name) pairs."""
     with closing(_connect()) as con, con:
         con.execute(
-            "INSERT OR REPLACE INTO songs (hash, path, title, duration, model, scanned_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO songs (hash, path, title, duration, model, scanned_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(hash) DO UPDATE SET path=excluded.path, title=excluded.title, "
+            "duration=excluded.duration, model=excluded.model, scanned_at=excluded.scanned_at",
             (sha, str(path), title, float(duration), model, scanned_at),
         )
         con.executemany(
-            "INSERT OR REPLACE INTO stems (song_hash, name, file, tier) VALUES (?, ?, ?, 'bronze')",
+            "INSERT INTO stems (song_hash, name, file, tier) VALUES (?, ?, ?, 'bronze') "
+            "ON CONFLICT(song_hash, name) DO UPDATE SET file=excluded.file, tier=excluded.tier",
             [(sha, name, file) for name, file in stem_files],
         )

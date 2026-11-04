@@ -28,7 +28,8 @@ def scan_worker(src, temp_dir, sha, out_queue):
         import demucs_onnx.inference as dinf
         from demucs_onnx import separate
 
-        psutil.Process(os.getpid()).nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+        if hasattr(psutil, "BELOW_NORMAL_PRIORITY_CLASS"):
+            psutil.Process(os.getpid()).nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
 
         def make_session(onnx_path, providers):
             so = ort.SessionOptions()
