@@ -1,4 +1,4 @@
-"""Model-scoped 12-stem cache folders, temporary folders, quarantine, and in-RAM song data."""
+"""Model-scoped stem cache folders, temporary folders, quarantine, and in-RAM song data."""
 from __future__ import annotations
 
 import datetime as dt
@@ -26,9 +26,10 @@ class Song:
     title: str
     duration: float
     sr: int
-    stereo: list  # 12 arrays, (frames, 2) float32, in config.STEM_NAMES order
-    mono: list    # 12 arrays, (frames,) float32, for the scopes
+    stereo: list  # per-stem arrays, (frames, 2) float32, in stems order
+    mono: list    # per-stem arrays, (frames,) float32, for the scopes
     model: str
+    stems: tuple[str, ...]
 
 
 def file_sha256(path: str | os.PathLike, chunk: int = 1 << 20) -> str:
@@ -49,11 +50,12 @@ def cache_dir(sha: str, model: str | None = None) -> Path:
 
 
 def is_complete(sha: str, model: str | None = None) -> bool:
+    stems = config.model_stems(model)
     folder = cache_dir(sha, model)
     return (
         folder.is_dir()
         and (folder / config.META_FILE).is_file()
-        and all((folder / f"{name}.flac").is_file() for name in config.STEM_NAMES)
+        and all((folder / f"{name}.flac").is_file() for name in stems)
     )
 
 
@@ -81,8 +83,9 @@ def quarantine_incomplete(sha: str, model: str | None = None) -> Path | None:
 
 
 def publish(temp_dir: str | os.PathLike, sha: str, model: str | None = None) -> Path:
+    stems = config.model_stems(model)
     temp = Path(temp_dir)
-    expected = [config.META_FILE, *(f"{name}.flac" for name in config.STEM_NAMES)]
+    expected = [config.META_FILE, *(f"{name}.flac" for name in stems)]
     missing = [rel for rel in expected if not (temp / rel).is_file()]
     if missing:
         raise FileNotFoundError(
@@ -117,10 +120,11 @@ def read_meta(sha: str, model: str | None = None) -> dict:
 
 def load_song(sha: str, path: str | os.PathLike, model: str | None = None) -> Song:
     model_used = model or config.MODEL_NAME
+    stems = config.model_stems(model_used)
     folder = cache_dir(sha, model_used)
     stereo = []
     sr = None
-    for name in config.STEM_NAMES:
+    for name in stems:
         data, rate = sf.read(str(folder / f"{name}.flac"), dtype="float32", always_2d=True)
         if sr is None:
             sr = int(rate)
@@ -144,4 +148,5 @@ def load_song(sha: str, path: str | os.PathLike, model: str | None = None) -> So
         stereo=stereo,
         mono=mono,
         model=model_used,
+        stems=stems,
     )

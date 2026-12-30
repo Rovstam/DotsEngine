@@ -11,3 +11,5 @@ sounddevice>=0.5
 psutil>=6.0
 torch>=2.6
 torchaudio>=2.6
+
+# Optional fast CPU fallback (Demucs 4/6 stems): pip install demucs-onnx onnxruntime

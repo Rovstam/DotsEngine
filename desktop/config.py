@@ -1,4 +1,4 @@
-"""All tunables for the DotsEngine DeFormer desktop app."""
+"""All tunables for the DotsEngine desktop app (DeFormer default + optional Demucs backend)."""
 from __future__ import annotations
 
 import os
@@ -19,7 +19,7 @@ SETTINGS_PATH = DATA_ROOT / "settings-deformer.json"
 SCHEMA_VERSION = 1
 
 # Exact output order matching deformer.model.deformer.SLOT_NAMES
-STEM_NAMES = (
+DEFORMER_STEMS = (
     "drums",
     "bass",
     "vocals",
@@ -33,6 +33,10 @@ STEM_NAMES = (
     "sfx",
     "strings",
 )
+DEMUCS_4_STEMS = ("drums", "bass", "other", "vocals")
+DEMUCS_6_STEMS = ("drums", "bass", "other", "vocals", "guitar", "piano")
+STEM_NAMES = DEFORMER_STEMS
+
 STEM_LABELS = {
     "drums": "Drums",
     "bass": "Bass",
@@ -46,6 +50,8 @@ STEM_LABELS = {
     "sitar": "Sitar",
     "sfx": "SFX",
     "strings": "Strings",
+    "other": "Other",
+    "guitar": "Guitar",
 }
 
 META_FILE = "meta.json"
@@ -53,14 +59,61 @@ TEMP_PREFIX = ".tmp-"
 FLAC_SUBTYPE = "PCM_24"
 AUDIO_FILTER = "Audio files (*.mp3 *.wav *.flac *.ogg *.aif *.aiff);;All files (*.*)"
 
-# DeFormer model & separation settings
-MODEL_CHECKPOINTS = {
-    "deformer_s": "deformer_s.pt",
-    "deformer_m": "deformer_m.pt",
-    "deformer_paper": "deformer_paper.pt",
-    "deformer_paper_adv": "deformer_paper_adv.pt",
+# Supported models & separation backends (DeFormer default, Demucs optional fast CPU fallback)
+MODELS: dict[str, dict] = {
+    "deformer_s": {
+        "label": "DeFormer-S (12 stems, default)",
+        "backend": "deformer",
+        "stems": DEFORMER_STEMS,
+        "checkpoint": "deformer_s.pt",
+        "estimate_factor": 4.0,
+    },
+    "deformer_m": {
+        "label": "DeFormer-M (12 stems, higher quality)",
+        "backend": "deformer",
+        "stems": DEFORMER_STEMS,
+        "checkpoint": "deformer_m.pt",
+        "estimate_factor": 12.0,
+    },
+    "deformer_paper": {
+        "label": "DeFormer Paper (12 stems)",
+        "backend": "deformer",
+        "stems": DEFORMER_STEMS,
+        "checkpoint": "deformer_paper.pt",
+        "estimate_factor": 12.0,
+    },
+    "deformer_paper_adv": {
+        "label": "DeFormer Paper Adv (12 stems)",
+        "backend": "deformer",
+        "stems": DEFORMER_STEMS,
+        "checkpoint": "deformer_paper_adv.pt",
+        "estimate_factor": 12.0,
+    },
+    "htdemucs": {
+        "label": "Demucs htdemucs (4 stems, fast CPU)",
+        "backend": "demucs",
+        "stems": DEMUCS_4_STEMS,
+        "checkpoint": None,
+        "estimate_factor": 1.3,
+    },
+    "htdemucs_6s": {
+        "label": "Demucs htdemucs_6s (6 stems, fast CPU)",
+        "backend": "demucs",
+        "stems": DEMUCS_6_STEMS,
+        "checkpoint": None,
+        "estimate_factor": 1.2,
+    },
 }
-MODEL_NAME = (os.environ.get("DEFORMER_MODEL") or "deformer_s").strip() or "deformer_s"
+MODEL_CHECKPOINTS = {
+    name: info["checkpoint"]
+    for name, info in MODELS.items()
+    if info["backend"] == "deformer"
+}
+MODEL_NAME = (
+    os.environ.get("DOTSENGINE_MODEL") or os.environ.get("DEFORMER_MODEL") or "deformer_s"
+).strip() or "deformer_s"
+DEMUCS_PROVIDER = (os.environ.get("DEMUCS_PROVIDER") or "cpu").strip() or "cpu"
+
 DEFORMER_REPO_URL = "https://github.com/facebookresearch/DeFormer"
 DEFORMER_HF_BASE_URL = "https://huggingface.co/facebook/DeFormer/resolve/main"
 DEFORMER_DIR = Path(os.environ.get("DEFORMER_DIR") or (DESKTOP_DIR / "DeFormer"))
@@ -74,18 +127,50 @@ SCAN_BATCH_SIZE = int(os.environ.get("DEFORMER_BATCH_SIZE") or "1")
 SCAN_ESTIMATE_FACTOR = 4.0
 
 
+def model_info(model_name: str | None = None) -> dict:
+    """Return registry metadata for model_name (or default MODEL_NAME)."""
+    name = model_name or MODEL_NAME
+    if name not in MODELS:
+        valid = ", ".join(MODELS)
+        raise ValueError(f"Unknown model {name!r}; expected one of: {valid}")
+    return MODELS[name]
+
+
+def model_backend(model_name: str | None = None) -> str:
+    """Return the backend identifier ('deformer' or 'demucs') for model_name."""
+    return model_info(model_name)["backend"]
+
+
+def model_stems(model_name: str | None = None) -> tuple[str, ...]:
+    """Return the ordered stem tuple for model_name."""
+    return model_info(model_name)["stems"]
+
+
+def model_estimate_factor(model_name: str | None = None) -> float:
+    """Return the estimated scan-time multiplier for model_name."""
+    return float(model_info(model_name)["estimate_factor"])
+
+
+def stem_label(name: str) -> str:
+    """Return the human-readable display label for a stem name."""
+    return STEM_LABELS.get(name, name)
+
+
 def resolve_checkpoint(model_name: str | None = None) -> str:
     """Resolve a DeFormer checkpoint to an explicit override, local file, or HF URL."""
+    name = model_name or MODEL_NAME
+    info = model_info(name)
+    if info["backend"] != "deformer":
+        raise ValueError(
+            f"Model {name!r} uses backend {info['backend']!r}, not 'deformer'; "
+            "no DeFormer checkpoint applies"
+        )
+
     override = (DEFORMER_CHECKPOINT or "").strip()
     if model_name is None and override:
         return override
 
-    name = model_name or MODEL_NAME
-    if name not in MODEL_CHECKPOINTS:
-        valid = ", ".join(MODEL_CHECKPOINTS)
-        raise ValueError(f"Unknown DeFormer model {name!r}; expected one of: {valid}")
-
-    filename = MODEL_CHECKPOINTS[name]
+    filename = info["checkpoint"]
     for candidate in (CHECKPOINTS_DIR / filename, DATA_ROOT / "checkpoints" / filename):
         if candidate.is_file():
             return str(candidate)
