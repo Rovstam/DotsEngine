@@ -1,0 +1,70 @@
+DotsEngine Desktop
+==================
+
+Desktop stem player and real-time oscilloscope grid supporting:
+  - DeFormer (default): 12 stereo stems via deformer_s.pt
+    (drums, bass, vocals, piano, ac_guitar, e_guitar, wind, pitched_perc,
+     keys, sitar, sfx, strings)
+  - Optional Demucs fallback: htdemucs (4 stems) and htdemucs_6s (6 stems)
+    selectable in the app or via --model
+
+Hardware note
+-------------
+deformer_s.pt (46.0M params, CC-BY-NC 4.0) is the default for the best CPU
+cost-per-time on i3-10110U / 24 GB RAM. htdemucs and htdemucs_6s are optional
+faster CPU alternatives (require: pip install demucs-onnx onnxruntime).
+
+Setup (Python 3.12, Windows PowerShell)
+---------------------------------------
+  py -3.12 -m venv desktop\.venv
+  desktop\.venv\Scripts\python.exe -m pip install --upgrade pip
+  desktop\.venv\Scripts\python.exe -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+  desktop\.venv\Scripts\python.exe -m pip install -r desktop\requirements.txt
+  desktop\.venv\Scripts\python.exe -m pip install -e desktop\DeFormer --no-deps
+
+Optional Demucs fallback:
+  desktop\.venv\Scripts\python.exe -m pip install demucs-onnx onnxruntime
+
+Run
+---
+  desktop\.venv\Scripts\python.exe desktop\main.py
+  desktop\.venv\Scripts\python.exe desktop\main.py --model deformer_s "C:\path\to\song.mp3"
+  desktop\.venv\Scripts\python.exe desktop\main.py --model htdemucs "C:\path\to\song.mp3"
+
+Cache, logs, and settings
+-------------------------
+  Cache:    %LOCALAPPDATA%\DotsEngine\cache-deformer\<model>\<sha256>
+  Log:      %LOCALAPPDATA%\DotsEngine\dotsengine-deformer.log
+  Settings: %LOCALAPPDATA%\DotsEngine\settings-deformer.json
+
+Results are scoped per model so DeFormer and Demucs caches coexist cleanly.
+Interrupted or failed scans are quarantined as .incomplete-<timestamp> rather
+than silently deleted.
+
+Keyboard shortcuts
+------------------
+  Space           Play / pause
+  1-9, 0, -, =    Mute stems 1-12
+  Shift+1..=      Solo stems 1-12
+  R               Scan current song with selected model
+  F               Toggle fullscreen
+
+Environment variables
+---------------------
+  DOTSENGINE_MODEL       Default model name (takes precedence over DEFORMER_MODEL)
+  DEFORMER_MODEL         Default DeFormer model (default: deformer_s)
+  DEFORMER_CHECKPOINT    Explicit local path or URL for a DeFormer checkpoint
+  DEFORMER_DEVICE        Device override: cpu, cuda, or auto (default: cpu)
+  DEFORMER_THREADS       PyTorch / ONNX CPU thread count (default: 4)
+  DEFORMER_OVERLAP       DeFormer chunk overlap ratio (default: 0.5)
+  DEFORMER_BATCH_SIZE    DeFormer batch size (default: 1)
+  DEMUCS_PROVIDER        ONNX provider for optional Demucs backend (default: cpu)
+
+Tests (headless)
+----------------
+  $env:QT_QPA_PLATFORM="offscreen"; desktop\.venv\Scripts\python.exe -m unittest discover -s desktop/tests -v
+
+Memory note
+-----------
+12 stereo float32 stems plus mono scope buffers for a 5-minute song use roughly
+1.9 GB of RAM.
