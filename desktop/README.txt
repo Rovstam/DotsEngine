@@ -10,9 +10,11 @@ Desktop stem player and real-time oscilloscope grid supporting:
 
 Hardware note
 -------------
-deformer_s.pt (46.0M params, CC-BY-NC 4.0) is the default for the best CPU
-cost-per-time on i3-10110U / 24 GB RAM. htdemucs and htdemucs_6s are optional
-faster CPU alternatives (require: pip install demucs-onnx onnxruntime).
+On a 2-core CPU (i3-10110U / 24 GB RAM), DeFormer-S (46.0M params, CC-BY-NC 4.0)
+is slow (>20x realtime at 0.50 overlap), so Demucs htdemucs_6s / htdemucs are
+recommended for fast everyday CPU scans (~1.2-1.3x realtime; require:
+pip install demucs-onnx onnxruntime). DeFormer scans display live chunk progress
+and measured ETA.
 
 Setup (Python 3.12, Windows PowerShell)
 ---------------------------------------
@@ -47,9 +49,10 @@ Cache, logs, and settings
   Log:      %LOCALAPPDATA%\DotsEngine\dotsengine-deformer.log
   Settings: %LOCALAPPDATA%\DotsEngine\settings-deformer.json
 
-Results are scoped per model so DeFormer and Demucs caches coexist cleanly.
-Interrupted or failed scans are quarantined as .incomplete-<timestamp> rather
-than silently deleted.
+Settings... includes DeFormer overlap (0.50 / 0.25 default / 0.00 fastest) and
+CPU threads. Results are scoped per model so DeFormer and Demucs caches coexist
+cleanly. Interrupted or failed scans are quarantined as .incomplete-<timestamp>
+rather than silently deleted.
 
 Keyboard shortcuts
 ------------------
@@ -66,7 +69,7 @@ Environment variables
   DEFORMER_CHECKPOINT    Explicit local path or URL for a DeFormer checkpoint
   DEFORMER_DEVICE        Device override: cpu, cuda, or auto (default: cpu)
   DEFORMER_THREADS       PyTorch / ONNX CPU thread count (default: 4)
-  DEFORMER_OVERLAP       DeFormer chunk overlap ratio (default: 0.5)
+  DEFORMER_OVERLAP       DeFormer chunk overlap ratio (default: 0.25)
   DEFORMER_BATCH_SIZE    DeFormer batch size (default: 1)
   DEMUCS_PROVIDER        ONNX provider for optional Demucs backend (default: cpu)
 

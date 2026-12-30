@@ -190,6 +190,8 @@ class TestSettingsAndArgs(unittest.TestCase):
                 "model_name": "bogus_model",
                 "scope_columns": 999,
                 "scope_window_ms": -5,
+                "deformer_overlap": -1.0,
+                "scan_threads": 0,
             }),
             encoding="utf-8",
         )
@@ -197,6 +199,20 @@ class TestSettingsAndArgs(unittest.TestCase):
         self.assertEqual(loaded["model_name"], config.MODEL_NAME)
         self.assertEqual(loaded["scope_columns"], config.SCOPE_COLUMNS_MAX)
         self.assertEqual(loaded["scope_window_ms"], config.SCOPE_WINDOW_MS_MIN)
+        self.assertEqual(loaded["deformer_overlap"], 0.0)
+        self.assertEqual(loaded["scan_threads"], config.SCAN_THREADS_MIN)
+
+        # Upper clamping for deformer_overlap and scan_threads
+        self.settings_path.write_text(
+            json.dumps({
+                "deformer_overlap": 5.0,
+                "scan_threads": 999,
+            }),
+            encoding="utf-8",
+        )
+        loaded_high = ui.load_settings()
+        self.assertEqual(loaded_high["deformer_overlap"], 0.75)
+        self.assertEqual(loaded_high["scan_threads"], config.SCAN_THREADS_MAX)
 
         # Corrupt JSON recovers to defaults
         self.settings_path.write_text("{not valid json", encoding="utf-8")
@@ -247,9 +263,14 @@ class TestOffscreenUI(unittest.TestCase):
     def test_settings_dialog_preserves_model_name(self):
         settings = dict(ui.DEFAULT_SETTINGS)
         settings["model_name"] = "htdemucs_6s"
+        settings["deformer_overlap"] = 0.5
+        settings["scan_threads"] = 2
         dlg = ui.SettingsDialog(settings)
         self.addCleanup(dlg.close)
-        self.assertEqual(dlg.values()["model_name"], "htdemucs_6s")
+        vals = dlg.values()
+        self.assertEqual(vals["model_name"], "htdemucs_6s")
+        self.assertEqual(vals["deformer_overlap"], 0.5)
+        self.assertEqual(vals["scan_threads"], 2)
 
 
 if __name__ == "__main__":

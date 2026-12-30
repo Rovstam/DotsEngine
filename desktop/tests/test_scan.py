@@ -338,6 +338,140 @@ class TestScan(unittest.TestCase):
         for name in config.DEFORMER_STEMS:
             self.assertTrue((temp_dir / f"{name}.flac").is_file())
 
+    def test_separate_deformer_with_progress_matches_separator(self):
+        import torch
+
+        scan._import_deformer()
+        from deformer.inference import Separator
+        from deformer.model import DeFormerConfig
+
+        class Copy(torch.nn.Module):
+            """Stand-in model: every slot returns the input window."""
+
+            def __init__(self):
+                super().__init__()
+                self.cfg = DeFormerConfig(segment_samples=1000)
+                self.p = torch.nn.Parameter(torch.zeros(1))
+
+            def forward(self, x):
+                return x[:, None].repeat(1, 12, 1, 1)
+
+        torch.manual_seed(0)
+        wav = torch.randn(2, 4321)
+        sr = 44100
+        stem_names = config.DEFORMER_STEMS
+        model = Copy()
+
+        for overlap in (0.25, 0.0):
+            with self.subTest(overlap=overlap):
+                sep = Separator(model, overlap=overlap, batch_size=2)
+                expected = sep.separate(wav.clone(), sr, stems=stem_names)
+
+                events: list[tuple[int, int]] = []
+                actual = scan._separate_deformer_with_progress(
+                    sep,
+                    wav.clone(),
+                    sr,
+                    stem_names,
+                    on_progress=lambda done, total: events.append((done, total)),
+                )
+
+                self.assertEqual(set(actual.keys()), set(stem_names))
+                for name in stem_names:
+                    self.assertTrue(
+                        torch.allclose(actual[name], expected[name], atol=1e-5),
+                        f"mismatch on stem {name} at overlap={overlap}",
+                    )
+
+                self.assertGreaterEqual(len(events), 2)
+                total = events[0][1]
+                self.assertGreater(total, 0)
+                self.assertEqual(events[0], (0, total))
+                self.assertEqual(events[-1], (total, total))
+                for (d_prev, t_prev), (d_curr, t_curr) in zip(events, events[1:]):
+                    self.assertEqual(t_prev, total)
+                    self.assertEqual(t_curr, total)
+                    self.assertGreaterEqual(d_curr, d_prev)
+
+    def test_scan_job_progress_poll_fraction_and_text(self):
+        cache_root = self.root / "cache"
+        with mock.patch.object(config, "CACHE_ROOT", cache_root):
+            job = scan.ScanJob(self.audio_path, "1" * 64, 100.0, model_name="deformer_s")
+            try:
+                job._t0 = 0.0
+                # Fallback estimate state (total_chunks == 0)
+                text_fallback = job.progress_text()
+                self.assertIn("estimate", text_fallback)
+                self.assertRegex(text_fallback, r"\d+m \d{2}s")
+
+                # Push progress (0, 4) through a fake alive process and local queue
+                fake_proc = mock.MagicMock()
+                fake_proc.is_alive.return_value = True
+                job._proc = fake_proc
+                job._queue = queue.Queue()
+                job._queue.put(("stage", "Separating"))
+                job._queue.put(("progress", (0, 4)))
+
+                self.assertIsNone(job.poll())
+                self.assertEqual(job.stage, "Separating")
+                self.assertEqual(job.done_chunks, 0)
+                self.assertEqual(job.total_chunks, 4)
+                self.assertEqual(job.fraction(), 0.0)
+                text_measuring = job.progress_text()
+                self.assertIn("chunk 0/4", text_measuring)
+                self.assertIn("measuring speed", text_measuring)
+
+                # Advance to chunk 2/4 and verify measured ETA formatting
+                job._queue.put(("progress", (2, 4)))
+                self.assertIsNone(job.poll())
+                self.assertEqual(job.done_chunks, 2)
+                self.assertAlmostEqual(job.fraction(), 0.5)
+                text_measured = job.progress_text()
+                self.assertIn("chunk", text_measured)
+                self.assertIn("%", text_measured)
+                self.assertIn("left", text_measured)
+                self.assertIn("s/chunk", text_measured)
+            finally:
+                scan.cache.discard_temp(job.temp_dir)
+
+    def test_separate_file_clamps_overlap_and_threads(self):
+        ckpt_dir = self.root / "checkpoints"
+        data_root = self.root / "data"
+        ckpt_dir.mkdir()
+        data_root.mkdir()
+
+        cases = (
+            (-0.5, 0, 0.0, 1),
+            (1.5, -3, 0.9899, 1),
+            (0.25, 2, 0.25, 2),
+        )
+        for idx, (in_overlap, in_threads, exp_overlap, exp_threads) in enumerate(cases):
+            with self.subTest(in_overlap=in_overlap, in_threads=in_threads):
+                captured = {}
+                fake_deformer = _make_fake_deformer(captured)
+                temp_dir = self.root / f".tmp-clamp-{idx}"
+                with (
+                    mock.patch.object(scan, "_import_deformer", return_value=fake_deformer),
+                    mock.patch.object(config, "CHECKPOINTS_DIR", ckpt_dir),
+                    mock.patch.object(config, "DATA_ROOT", data_root),
+                    mock.patch.object(config, "DEFORMER_CHECKPOINT", ""),
+                    mock.patch.object(config, "MODEL_NAME", "deformer_s"),
+                ):
+                    meta = scan.separate_file(
+                        self.audio_path,
+                        temp_dir,
+                        "2" * 64,
+                        model_name="deformer_s",
+                        overlap=in_overlap,
+                        threads=in_threads,
+                    )
+                self.assertAlmostEqual(captured["overlap"], exp_overlap)
+                self.assertAlmostEqual(meta["overlap"], exp_overlap)
+                self.assertEqual(meta["threads"], exp_threads)
+                saved = json.loads((temp_dir / config.META_FILE).read_text(encoding="utf-8"))
+                self.assertAlmostEqual(saved["overlap"], exp_overlap)
+                self.assertEqual(saved["threads"], exp_threads)
+
 
 if __name__ == "__main__":
     unittest.main()
