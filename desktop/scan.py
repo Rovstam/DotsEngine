@@ -10,6 +10,7 @@ import queue
 import sys
 import time
 import traceback
+import warnings
 from pathlib import Path
 
 import cache
@@ -63,6 +64,96 @@ def _emit(out_queue, kind: str, payload) -> None:
         out_queue.put((kind, payload))
 
 
+def _fmt_duration(seconds: float) -> str:
+    """Format a duration in seconds as 'Xs', 'Xm YYs', or 'Xh YYm'."""
+    total = max(0, int(round(seconds)))
+    if total < 60:
+        return f"{total} s"
+    if total < 3600:
+        m, s = divmod(total, 60)
+        return f"{m}m {s:02d}s"
+    h, rem = divmod(total, 3600)
+    m = rem // 60
+    return f"{h}h {m:02d}m"
+
+
+def _clamp_overlap(overlap: float | None) -> float:
+    """Resolve and clamp overlap fraction into [0.0, 0.99)."""
+    val = config.SCAN_OVERLAP if overlap is None else float(overlap)
+    if val < 0.0:
+        return 0.0
+    if val >= 0.99:
+        return 0.9899
+    return val
+
+
+def _clamp_threads(threads: int | None) -> int:
+    """Resolve and clamp CPU thread count to at least 1."""
+    val = config.SCAN_THREADS if threads is None else int(threads)
+    return max(1, val)
+
+
+def _separate_deformer_with_progress(separator, wav, sample_rate: int, stem_names, on_progress=None):
+    """Run DeFormer overlap-add separation with per-batch progress callbacks.
+
+    Falls back to separator.separate(...) if the separator does not expose
+    DeFormer's internal _window_starts/cfg/model attributes (e.g. test fakes).
+    """
+    if not (
+        hasattr(separator, "_window_starts")
+        and hasattr(separator, "cfg")
+        and hasattr(separator, "model")
+    ):
+        return separator.separate(wav, sample_rate, stems=stem_names)
+
+    import torch
+    import torchaudio
+
+    cfg = separator.cfg
+    sample_rate = int(sample_rate or cfg.sample_rate)
+    wav = wav.float().reshape(-1, wav.shape[-1])
+    if wav.shape[0] == 1 and cfg.audio_channels == 2:
+        warnings.warn("mono input duplicated to stereo; the model was trained on stereo")
+        wav = wav.repeat(2, 1)
+    n_in = wav.shape[-1]
+    if sample_rate != cfg.sample_rate:
+        wav = torchaudio.functional.resample(wav, sample_rate, cfg.sample_rate)
+
+    with torch.no_grad():
+        seg = cfg.segment_samples
+        n = wav.shape[-1]
+        wav = torch.nn.functional.pad(wav.float().cpu(), (0, max(0, seg - n)))
+        starts = separator._window_starts(wav.shape[-1])
+        total = len(starts)
+        if on_progress is not None:
+            on_progress(0, total)
+        weight = torch.hann_window(seg, periodic=True).clamp_min(1e-2)
+        acc = torch.zeros(len(cfg.sources), wav.shape[0], wav.shape[-1])
+        norm = torch.zeros(wav.shape[-1])
+        batch_size = max(1, int(getattr(separator, "batch_size", 1)))
+        device = separator.device
+        for i in range(0, total, batch_size):
+            batch = starts[i:i + batch_size]
+            chunks = torch.stack([wav[:, s:s + seg] for s in batch]).to(device)
+            out = separator.model(chunks).float().cpu()
+            for s, stems in zip(batch, out):
+                acc[..., s:s + seg] += stems * weight
+                norm[s:s + seg] += weight
+            del chunks, out
+            if on_progress is not None:
+                on_progress(min(total, i + len(batch)), total)
+        separated = (acc / norm.clamp_min(1e-8))[..., :n]
+
+    names = list(stem_names or cfg.sources)
+    result = {}
+    for name in names:
+        sig = separated[cfg.sources.index(name)]
+        if sample_rate != cfg.sample_rate:
+            sig = torchaudio.functional.resample(sig, cfg.sample_rate, sample_rate)
+        result[name] = sig[..., :n_in].contiguous()
+    return result
+
+
 def _write_stems(stems_map, stem_names, sr: int, temp_dir: str | os.PathLike) -> float:
     """Validate, clip, and write stems as 24-bit FLAC files into temp_dir. Returns max peak."""
     import numpy as np
@@ -105,18 +196,22 @@ def _separate_deformer(
     model_used: str,
     device: str | None,
     out_queue,
+    overlap: float | None = None,
+    threads: int | None = None,
 ) -> dict:
     """Run DeFormer separation for one audio file into temp_dir and return meta dict."""
     t0 = time.perf_counter()
     src_str = str(src)
     stem_names = config.model_stems(model_used)
+    resolved_overlap = _clamp_overlap(overlap)
+    resolved_threads = _clamp_threads(threads)
 
     _emit(out_queue, "stage", "Loading model")
     import torch
 
     deformer = _import_deformer()
 
-    torch.set_num_threads(config.SCAN_THREADS)
+    torch.set_num_threads(resolved_threads)
     try:
         torch.set_num_interop_threads(1)
     except RuntimeError:
@@ -137,10 +232,16 @@ def _separate_deformer(
     _emit(out_queue, "stage", "Separating")
     separator = deformer.Separator(
         model,
-        overlap=config.SCAN_OVERLAP,
+        overlap=resolved_overlap,
         batch_size=config.SCAN_BATCH_SIZE,
     )
-    stems = separator.separate(wav, sr, stems=stem_names)
+    stems = _separate_deformer_with_progress(
+        separator,
+        wav,
+        sr,
+        stem_names,
+        on_progress=lambda done, total: _emit(out_queue, "progress", (done, total)),
+    )
 
     _emit(out_queue, "stage", "Writing stems")
     max_peak = _write_stems(stems, stem_names, sr, temp_dir)
@@ -159,8 +260,8 @@ def _separate_deformer(
         "model_version": f"deformer {getattr(deformer, '__version__', 'unknown')}",
         "checkpoint": str(checkpoint),
         "device": resolved_device,
-        "threads": config.SCAN_THREADS,
-        "overlap": config.SCAN_OVERLAP,
+        "threads": resolved_threads,
+        "overlap": resolved_overlap,
         "batch_size": config.SCAN_BATCH_SIZE,
         "max_peak": max_peak,
         "scan_seconds": round(time.perf_counter() - t0, 2),
@@ -177,11 +278,15 @@ def _separate_demucs(
     model_used: str,
     device: str | None,
     out_queue,
+    overlap: float | None = None,
+    threads: int | None = None,
 ) -> dict:
     """Run optional Demucs ONNX separation for one audio file into temp_dir and return meta dict."""
     t0 = time.perf_counter()
     src_str = str(src)
     stem_names = config.model_stems(model_used)
+    resolved_overlap = _clamp_overlap(overlap)
+    resolved_threads = _clamp_threads(threads)
 
     _emit(out_queue, "stage", "Loading model")
     try:
@@ -207,7 +312,7 @@ def _separate_demucs(
     def make_session(onnx_path, providers):
         so = ort.SessionOptions()
         so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        so.intra_op_num_threads = config.SCAN_THREADS
+        so.intra_op_num_threads = resolved_threads
         so.inter_op_num_threads = 1
         return ort.InferenceSession(str(onnx_path), sess_options=so, providers=list(providers))
 
@@ -247,7 +352,8 @@ def _separate_demucs(
         "model_version": f"demucs-onnx {getattr(demucs_onnx, '__version__', 'unknown')}",
         "providers": provider,
         "device": provider,
-        "threads": config.SCAN_THREADS,
+        "threads": resolved_threads,
+        "overlap": resolved_overlap,
         "max_peak": max_peak,
         "scan_seconds": round(time.perf_counter() - t0, 2),
         "scanned_at": dt.datetime.now().isoformat(timespec="seconds"),
@@ -263,6 +369,8 @@ def separate_file(
     model_name: str | None = None,
     device: str | None = None,
     out_queue=None,
+    overlap: float | None = None,
+    threads: int | None = None,
 ) -> dict:
     """Run stem separation for one audio file into temp_dir and return meta dict."""
     _ensure_stdio()
@@ -277,6 +385,8 @@ def separate_file(
             model_used=model_used,
             device=device,
             out_queue=out_queue,
+            overlap=overlap,
+            threads=threads,
         )
     if backend == "demucs":
         return _separate_demucs(
@@ -286,12 +396,23 @@ def separate_file(
             model_used=model_used,
             device=device,
             out_queue=out_queue,
+            overlap=overlap,
+            threads=threads,
         )
     raise ValueError(f"Unsupported backend {backend!r} for model {model_used!r}")
 
 
-def scan_worker(src, temp_dir, sha, out_queue, model_name=None, device=None) -> None:
-    """Runs in a child process. Reports ('stage' | 'done' | 'error', payload) on out_queue."""
+def scan_worker(
+    src,
+    temp_dir,
+    sha,
+    out_queue,
+    model_name=None,
+    device=None,
+    overlap=None,
+    threads=None,
+) -> None:
+    """Runs in a child process. Reports ('stage' | 'progress' | 'done' | 'error', payload) on out_queue."""
     _ensure_stdio()
     try:
         try:
@@ -309,6 +430,8 @@ def scan_worker(src, temp_dir, sha, out_queue, model_name=None, device=None) -> 
             model_name=model_name,
             device=device,
             out_queue=out_queue,
+            overlap=overlap,
+            threads=threads,
         )
         out_queue.put(("done", meta))
     except Exception:
@@ -318,24 +441,38 @@ def scan_worker(src, temp_dir, sha, out_queue, model_name=None, device=None) -> 
 class ScanJob:
     """Parent side of one scan: owns the worker process and its temporary folder."""
 
-    def __init__(self, src, sha, duration, model_name=None, device=None):
+    def __init__(self, src, sha, duration, model_name=None, device=None, overlap=None, threads=None):
         self.src = str(src)
         self.sha = sha
         self.duration = float(duration)
         self._requested_model = model_name
         self.model_name = model_name or config.MODEL_NAME
         self.device = device
+        self.overlap = _clamp_overlap(overlap)
+        self.threads = _clamp_threads(threads)
         self.temp_dir = cache.new_temp_dir(sha, model=self.model_name)
         ctx = mp.get_context("spawn")
         self._queue = ctx.Queue()
         self._proc = ctx.Process(
             target=scan_worker,
-            args=(self.src, str(self.temp_dir), self.sha, self._queue, self._requested_model, self.device),
+            args=(
+                self.src,
+                str(self.temp_dir),
+                self.sha,
+                self._queue,
+                self._requested_model,
+                self.device,
+                self.overlap,
+                self.threads,
+            ),
             daemon=True,
             name="dotsengine-scan",
         )
         self._t0 = None
         self.stage = "Starting"
+        self.done_chunks = 0
+        self.total_chunks = 0
+        self._sep_t0 = None
 
     def start(self) -> None:
         self._t0 = time.perf_counter()
@@ -355,12 +492,30 @@ class ScanJob:
         return config.model_estimate_factor(self.model_name) * self.duration
 
     def fraction(self) -> float:
+        if self.total_chunks > 0:
+            return min(0.99, self.done_chunks / self.total_chunks)
         return min(0.99, self.elapsed() / max(self.estimate_s(), 1e-6))
 
     def progress_text(self) -> str:
+        if self.total_chunks > 0:
+            if self.done_chunks > 0 and self._sep_t0 is not None:
+                sep_elapsed = max(1e-6, time.perf_counter() - self._sep_t0)
+                sec_per_chunk = sep_elapsed / self.done_chunks
+                remaining = sec_per_chunk * max(0, self.total_chunks - self.done_chunks)
+                pct = int(round(100.0 * self.done_chunks / self.total_chunks))
+                return (
+                    f"{self.stage} chunk {self.done_chunks}/{self.total_chunks} ({pct}%): "
+                    f"{_fmt_duration(self.elapsed())} elapsed, "
+                    f"~{_fmt_duration(remaining)} left ({sec_per_chunk:.1f} s/chunk)"
+                )
+            return (
+                f"{self.stage} chunk 0/{self.total_chunks}: "
+                f"{_fmt_duration(self.elapsed())} elapsed (measuring speed...)"
+            )
         return (
-            f"{self.stage} (estimate, not measured): {self.elapsed():.0f} s elapsed, "
-            f"about {self.estimate_s():.0f} s expected"
+            f"{self.stage} (estimate, not measured): "
+            f"{_fmt_duration(self.elapsed())} elapsed, "
+            f"about {_fmt_duration(self.estimate_s())} expected"
         )
 
     def poll(self):
@@ -374,6 +529,12 @@ class ScanJob:
                 break
             if kind == "stage":
                 self.stage = payload
+            elif kind == "progress":
+                done, total = payload
+                self.done_chunks = int(done)
+                self.total_chunks = int(total)
+                if self._sep_t0 is None:
+                    self._sep_t0 = time.perf_counter()
             elif result is None:
                 result = (kind, payload)
         if result is None and not alive:

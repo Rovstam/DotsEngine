@@ -178,6 +178,8 @@ class TestSettingsAndArgs(unittest.TestCase):
             "scope_window_ms": 50,
             "scope_center": False,
             "scope_line_colors": True,
+            "deformer_overlap": 0.5,
+            "scan_threads": 2,
         }
         ui.save_settings(custom)
         self.assertEqual(ui.load_settings(), custom)

@@ -66,28 +66,28 @@ MODELS: dict[str, dict] = {
         "backend": "deformer",
         "stems": DEFORMER_STEMS,
         "checkpoint": "deformer_s.pt",
-        "estimate_factor": 4.0,
+        "estimate_factor": 22.0,
     },
     "deformer_m": {
         "label": "DeFormer-M (12 stems, higher quality)",
         "backend": "deformer",
         "stems": DEFORMER_STEMS,
         "checkpoint": "deformer_m.pt",
-        "estimate_factor": 12.0,
+        "estimate_factor": 65.0,
     },
     "deformer_paper": {
         "label": "DeFormer Paper (12 stems)",
         "backend": "deformer",
         "stems": DEFORMER_STEMS,
         "checkpoint": "deformer_paper.pt",
-        "estimate_factor": 12.0,
+        "estimate_factor": 65.0,
     },
     "deformer_paper_adv": {
         "label": "DeFormer Paper Adv (12 stems)",
         "backend": "deformer",
         "stems": DEFORMER_STEMS,
         "checkpoint": "deformer_paper_adv.pt",
-        "estimate_factor": 12.0,
+        "estimate_factor": 65.0,
     },
     "htdemucs": {
         "label": "Demucs htdemucs (4 stems, fast CPU)",
@@ -122,7 +122,14 @@ DEFORMER_CHECKPOINT = os.environ.get("DEFORMER_CHECKPOINT") or ""
 
 SCAN_DEVICE = (os.environ.get("DEFORMER_DEVICE") or "cpu").strip() or "cpu"
 SCAN_THREADS = int(os.environ.get("DEFORMER_THREADS") or "4")
-SCAN_OVERLAP = float(os.environ.get("DEFORMER_OVERLAP") or "0.5")
+SCAN_THREADS_MIN = 1
+SCAN_THREADS_MAX = max(1, os.cpu_count() or 4)
+SCAN_OVERLAP = float(os.environ.get("DEFORMER_OVERLAP") or "0.25")
+SCAN_OVERLAP_CHOICES = (
+    (0.5, "0.50 (best quality)"),
+    (0.25, "0.25 (balanced, 1.5x faster)"),
+    (0.0, "0.00 (fastest, 2x faster)"),
+)
 SCAN_BATCH_SIZE = int(os.environ.get("DEFORMER_BATCH_SIZE") or "1")
 SCAN_ESTIMATE_FACTOR = 4.0
 

@@ -61,6 +61,8 @@ DEFAULT_SETTINGS = {
     "scope_window_ms": config.SCOPE_WINDOW_MS_DEFAULT,
     "scope_center": config.SCOPE_CENTER_DEFAULT,
     "scope_line_colors": config.SCOPE_COLORS_DEFAULT,
+    "deformer_overlap": config.SCAN_OVERLAP,
+    "scan_threads": config.SCAN_THREADS,
 }
 
 
@@ -88,6 +90,14 @@ def load_settings() -> dict:
             ),
             "scope_center": bool(raw.get("scope_center", DEFAULT_SETTINGS["scope_center"])),
             "scope_line_colors": bool(raw.get("scope_line_colors", DEFAULT_SETTINGS["scope_line_colors"])),
+            "deformer_overlap": min(
+                max(float(raw.get("deformer_overlap", DEFAULT_SETTINGS["deformer_overlap"])), 0.0),
+                0.75,
+            ),
+            "scan_threads": min(
+                max(int(raw.get("scan_threads", DEFAULT_SETTINGS["scan_threads"])), config.SCAN_THREADS_MIN),
+                config.SCAN_THREADS_MAX,
+            ),
         }
     except (TypeError, ValueError, AttributeError):
         log.exception("settings file has invalid values, using defaults: %s", config.SETTINGS_PATH)
@@ -144,7 +154,7 @@ class ClickSlider(QSlider):
 class SettingsDialog(QDialog):
     def __init__(self, settings, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Scope settings")
+        self.setWindowTitle("Settings")
         self._model_name = settings.get("model_name", config.MODEL_NAME)
         form = QFormLayout(self)
         self.columns = QSpinBox()
@@ -158,10 +168,24 @@ class SettingsDialog(QDialog):
         self.center.setChecked(settings["scope_center"])
         self.colors = QCheckBox("Per-stem line colors")
         self.colors.setChecked(settings["scope_line_colors"])
+        self.overlap = QComboBox()
+        for val, label in config.SCAN_OVERLAP_CHOICES:
+            self.overlap.addItem(label, val)
+        target_overlap = float(settings.get("deformer_overlap", config.SCAN_OVERLAP))
+        best_idx = min(
+            range(len(config.SCAN_OVERLAP_CHOICES)),
+            key=lambda i: abs(config.SCAN_OVERLAP_CHOICES[i][0] - target_overlap),
+        )
+        self.overlap.setCurrentIndex(best_idx)
+        self.threads = QSpinBox()
+        self.threads.setRange(config.SCAN_THREADS_MIN, config.SCAN_THREADS_MAX)
+        self.threads.setValue(int(settings.get("scan_threads", config.SCAN_THREADS)))
         form.addRow("Grid columns", self.columns)
         form.addRow("Window length", self.window_ms)
         form.addRow("", self.center)
         form.addRow("", self.colors)
+        form.addRow("DeFormer overlap", self.overlap)
+        form.addRow("CPU threads", self.threads)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -176,6 +200,8 @@ class SettingsDialog(QDialog):
             "scope_window_ms": self.window_ms.value(),
             "scope_center": self.center.isChecked(),
             "scope_line_colors": self.colors.isChecked(),
+            "deformer_overlap": float(self.overlap.currentData()),
+            "scan_threads": self.threads.value(),
         }
 
 
@@ -503,7 +529,14 @@ class MainWindow(QMainWindow):
 
     def _begin_scan(self, path, sha, duration, model_name):
         requested_model = None if model_name == config.MODEL_NAME else model_name
-        job = scan.ScanJob(path, sha, duration, model_name=requested_model)
+        job = scan.ScanJob(
+            path,
+            sha,
+            duration,
+            model_name=requested_model,
+            overlap=self.settings["deformer_overlap"],
+            threads=self.settings["scan_threads"],
+        )
         self.job = job
         self._sync_model_controls()
         self._set_scan_visible(True)
@@ -514,9 +547,15 @@ class MainWindow(QMainWindow):
             log.exception("could not start scan process")
             self._fail_scan(job, f"could not start the scan process: {exc}")
             return
-        self.status.showMessage(
-            f"Scanning {Path(path).name} with {job.model_name}. The song plays when the scan finishes."
-        )
+        if config.model_backend(model_name) == "deformer" and config.SCAN_DEVICE == "cpu":
+            self.status.showMessage(
+                f"Scanning {Path(path).name} with {job.model_name} "
+                "(CPU — tip: use Demucs htdemucs_6s for faster CPU scans, or lower Overlap in Settings)."
+            )
+        else:
+            self.status.showMessage(
+                f"Scanning {Path(path).name} with {job.model_name}. The song plays when the scan finishes."
+            )
 
     def _poll_scan(self, job):
         result = job.poll()
