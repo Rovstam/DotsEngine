@@ -13,8 +13,8 @@ Project goal and status: `.github/copilot-instructions.md` (already in context; 
 2. **Inspect before touching.** `git status`, which build files exist, banner comments, file size. Read only the needed line ranges.
 3. **Check alignment.** If the request jumps ahead of the current phase, say so in one line. AUTO work continues; an OWNER-class jump waits unless the owner asked for it.
 4. **Pick the smallest slice** that advances the task. Prefer a reviewable change over a rewrite.
-5. **Load the matching skills:** `any-instrument/` (text-queried provider, cache, job, CLI) -> `dotsengine-any-instrument`; archived 4-stem app in `Dump/4 stem separation Hdemucs/` -> `dotsengine-desktop` (archived; web rules do not apply there); core, DSP, Frame, mapping -> `dotsengine-core-architecture`; adapters, renderers, exports, hosts -> `dotsengine-host-boundary`; Web Audio, worklet, Canvas, UI -> `dotsengine-audio-practices`; reviewing -> `dotsengine-review-checklists`; claims and owner steps -> `dotsengine-verification`; network, secrets, licenses, user audio -> `dotsengine-offline-security`.
-6. **Hand off, then record.** Run nothing; give the owner browser steps. Update the guide once at the end (guide-file.md). Keep replies as short as possible.
+5. **Load the matching skills:** active `desktop/` (DeFormer 12-stem default + optional Demucs, player, scopes, UI, cache, DB, Windows launchers) -> `dotsengine-desktop`; active `any-instrument/` (text-queried AudioSep provider, cache, job, CLI) -> `dotsengine-any-instrument`; claims, headless tests, and owner steps -> `dotsengine-verification`; network, weight downloads, cache safety, secrets, licenses, user audio -> `dotsengine-offline-security`. Web rules do not apply inside `desktop/` or `any-instrument/`.
+6. **Verify honestly, then record.** Run only allowed headless tests (`desktop/tests/`, `any-instrument/tests/`) and read-only git checks; never download weights or run real audio unprompted. Give the owner short steps for anything needing live audio/CPU/UI verification. Update the guide once at the end when applicable (guide-file.md). Keep replies as short as possible.
 
 ## Roles and the review loop
 

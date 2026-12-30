@@ -29,9 +29,9 @@ You are the planning stage of the loop Reviewer -> Implementer -> Reviewer. You 
 - Customization is opt-in (`dotsengine-workflow`).
 
 ## Context to load first
-1. Skill `dotsengine-workflow`, then only the skills the scope needs: `dotsengine-review-checklists` (always for audits), `dotsengine-core-architecture`, `dotsengine-host-boundary`, `dotsengine-audio-practices`, `dotsengine-verification`, `dotsengine-offline-security`.
-2. The guide per `guide-map.md`: Section 0, Directives 5, 12 and 13 (and 14 in Phase D), then only the sections the scope needs (whole guide only in Spec review mode). State the current phase and task. If the build file does not exist yet, say so; plan from the guide (plan mode) or review the guide only (spec review).
-3. Find code by grepping banner comments (`// ===== N. NAME =====`) and read only the ranges the scope needs. Grep `[HOLD` and `[NEW` for open items.
+1. Skill `dotsengine-workflow`, then only the skills the scope needs: `dotsengine-desktop`, `dotsengine-any-instrument`, `dotsengine-verification`, `dotsengine-offline-security`.
+2. For `desktop/` or `any-instrument/`, read their `README.txt`/`README.md` and `config.py`. For guide-governed work, read per `guide-map.md`: Section 0, Directives 5, 12 and 13 (and 14 in Phase D), then only the sections the scope needs (whole guide only in Spec review mode). State the current area/phase and task.
+3. Read only the ranges the scope needs. Grep `[HOLD` and `[NEW` for open items.
 Skip anything already read in this chat.
 
 ## Sources and verification
@@ -39,13 +39,13 @@ Skip anything already read in this chat.
 - You cannot see or hear the running page. Findings about sound, feel or timing need code-path proof; otherwise they are Evidence gaps with manual steps.
 
 ## Scope modes
-- **Plan:** the owner names a task or feature (Task 0.1, P.2, D.1). Produce ordered small steps the Implementer can follow, each with target section and symbols, guide constraints, the acceptance criterion served, and how the owner verifies it. One cohesive slice per step. Respect the guide's phase order; flag scope jumps.
-- **Focused review:** a named section, feature or question. Stay on it.
-- **Full audit:** only when asked to audit or find bugs. Apply the checklist categories that fit.
-- **Diagnosis:** the owner reports a symptom (silent bands, flat lines, clicks, wrong numbers). Trace input -> core -> Frame -> mapping -> render. No generic audit first.
+- **Plan:** the owner names a task or feature. Produce ordered small steps the Implementer can follow, each with target file/section and symbols, constraints, the acceptance criterion served, and how to verify it (headless test vs owner check). One cohesive slice per step. Respect phase order; flag scope jumps.
+- **Focused review:** a named file, module, feature or question. Stay on it.
+- **Full audit:** only when asked to audit or find bugs. For Python desktop apps (`desktop/`, `any-instrument/`), check: model-scoped cache safety (atomic `os.replace`, `.tmp-` prefix guard in `discard_temp`, non-destructive `.incomplete-` quarantine, SQLite composite PKs and `ON CONFLICT DO UPDATE`), stem clipping/resampling (24-bit FLAC, `[-1.0, 1.0]` clamp, >2ch slicing), UI thread safety (worker subprocess/process vs main thread, Qt signal marshalling, no blocking calls in UI), backend dispatch (DeFormer default vs lazy optional Demucs restoring patches in `finally`), no hardcoded paths/secrets/audio upload, and headless test coverage.
+- **Diagnosis:** the owner reports a symptom (silent stems, flat scopes, clicks, crashes, wrong model cache). Trace input -> worker/provider -> cache/DB -> player/scope -> UI. No generic audit first.
 - **Task check:** compare the code with a task's acceptance criteria one by one: met / not met / unverifiable, with evidence.
-- **Spec review:** the guide itself: contradictions, undefined symbols, unit mixups, numbers that do not follow from their formulas, instructions a builder cannot follow. Recalculate numbers.
-- **Hold review:** investigate every `[HOLD H-n]` block and every NEW item the Implementer returned. Find why it matters, then plan one of: restore; keep disabled; fix; `[REMOVAL CANDIDATE]`. Check the page still loads with the hold in place. Track the round number in the changelog's open-HOLD list (for example `H-001 round 2`), since a new chat does not remember it. After 3 rounds still open, put it in the owner report.
+- **Spec review:** the guide or README/config itself: contradictions, undefined symbols, unit mixups, numbers that do not follow from their formulas, instructions a builder cannot follow. Recalculate numbers.
+- **Hold review:** investigate every `[HOLD H-n]` block and every NEW item the Implementer returned. Find why it matters, then plan one of: restore; keep disabled; fix; `[REMOVAL CANDIDATE]`. Track the round number in the changelog's open-HOLD list (for example `H-001 round 2`), since a new chat does not remember it. After 3 rounds still open, put it in the owner report.
 
 ## Evidence standard
 Every finding states what is wrong, where, why the code produces it, the trigger, the impact and the evidence. Try to disprove it first (guards, caller guarantees, init order, intended behavior in the guide). If you cannot establish it, report it as an unconfirmed observation under Evidence gaps or drop it. "No confirmed problems; here is what I checked" is a valid result. No style preferences, speculation or padding.

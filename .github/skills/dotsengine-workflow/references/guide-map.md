@@ -7,15 +7,15 @@ The section map in the entry point is the authoritative section-to-file list. Ty
 | Task type | Read (guide files) |
 | ----- | ----- |
 | Phase D work: Cast, discovery core, entities (current priority) | `guide/06-roadmap.md` (only the Phase D block and the task named), `guide/09-frame-contract.md` (with Entities), `guide/18-handoff.md` (revision note 18.1 only), `guide/19-discovery-vision.md`, `guide/20-sources-providers.md`, `guide/21-discovery-core.md`, `guide/23-owner-decisions.md`; Directives 4, 12, 14. `guide/22-eval-lab-gates.md` only for Lab, metrics or gates. |
-| Arbitrary instrument isolation (text-queried, active app `any-instrument/`) | `guide/24-desktop-stem-expansion.md`; skill `dotsengine-any-instrument`; `any-instrument/README.md`; `separator/README.md` for the owner-run spike; Section 0 for status. |
-| Archived 4-stem app and its issues | `guide/24-desktop-stem-expansion.md` (baseline, 24.12); skill `dotsengine-desktop` (archived); code in `Dump/4 stem separation Hdemucs/`. Do not edit without the owner. |
-| Band mode and Phase 0 fixes (fallback) | `guide/10-core-dsp.md`, `guide/15-errors.md`, `guide/16-code-organization.md`; `guide/02-audio-pipeline.md` (Gotchas) and `guide/03-spectral-peaks.md` only for graph or allocation work; `guide/04-stack-constants.md` for constants |
-| Core DSP, Frame, mapping | `guide/08-portable-architecture.md`, `guide/09-frame-contract.md`, `guide/10-core-dsp.md`, `guide/11-mapping-layer.md`; Directives 4, 6, 12 |
-| Browser adapter, UI, rendering | `guide/02-audio-pipeline.md`, `guide/13-ui-spec.md`, `guide/15-errors.md`, `guide/16-code-organization.md`; Directives 3, 7, 8, 11 |
-| Self-test, verification claims | `guide/14-verification.md`, `guide/15-errors.md` |
-| Hosts, exports, portability | `guide/08-portable-architecture.md`, `guide/12-hosts-capture.md` |
+| Active desktop stem player (`desktop/`, DeFormer default + optional Demucs) | `desktop/README.txt`; `desktop/config.py`; skill `dotsengine-desktop` (no web Directives apply). |
+| Arbitrary instrument isolation (text-queried, active app `any-instrument/`) | `guide/24-desktop-stem-expansion.md`; skill `dotsengine-any-instrument`; `any-instrument/README.md`; `separator/README.md` (Phase 0 measured 2026-11-10); Section 0 for status. |
+| Archived 4-stem app (baseline) | `guide/24-desktop-stem-expansion.md` (baseline, 24.12); code in `Dump/4 stem separation Hdemucs/`. Do not edit without the owner. |
+| Archived browser builds (Cast / Band fallback) | `Dump/Browser stuff/`; guide Sections 19–23 only if inspecting/updating archived web code. Do not edit without the owner. |
+| Band mode and Phase 0 fixes (archived browser fallback) | `guide/10-core-dsp.md`, `guide/15-errors.md`, `guide/16-code-organization.md`; `guide/02-audio-pipeline.md` (Gotchas) and `guide/03-spectral-peaks.md` only for graph or allocation work; `guide/04-stack-constants.md` for constants |
+| Verification claims & headless tests | skill `dotsengine-verification`; `guide/14-verification.md` (archived web self-test) |
+| Offline, privacy, weight downloads & secrets | skill `dotsengine-offline-security` |
 | Diagnosis of a symptom | only the file for the stage where the trace points |
-| Full audit | one checklist category at a time (`dotsengine-review-checklists`), reading only the sections that category cites |
+| Full audit | use `DotsEngine Code Reviewer` (desktop audit criteria) and `DotsEngine Purger` (sections F/G) |
 | Spec review | all section files allowed |
 
 Rules:

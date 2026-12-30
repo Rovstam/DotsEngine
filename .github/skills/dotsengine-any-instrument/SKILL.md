@@ -6,11 +6,12 @@ description: "Use when DotsEngine work touches any-instrument/ (Phase 1, Python 
 # DotsEngine Any Instrument (Phase 1)
 
 ## Scope
-- Active app: `any-instrument/`. The archived 4-stem app is `Dump/4 stem separation Hdemucs/` and is not modified.
+- Active app: `any-instrument/`. The active 12-stem/optional-Demucs desktop player lives separately in `desktop/` (see skill `dotsengine-desktop`). The archived 4-stem baseline is `Dump/4 stem separation Hdemucs/` and is not modified.
 - Goal: isolate **arbitrary text-queried instruments**, not fixed stems. The model is AudioSep first; the provider boundary keeps it replaceable.
 - App runtime: Python 3.14, standard library only. The separator runs in its own Python 3.11 or 3.12 environment (`separator/.venv`) and is never imported.
 - Phase 1 is provider + cache + job + CLI. There is no UI yet.
-- Agents never run, install or test `separator/` or AudioSep. Headless tests in `any-instrument/tests/` are allowed.
+- Phase 0 measured (2026-11-10): 58–61 s wall time and 6.9 GB peak RAM per 30 s query on CPU, mono output; listening quality review pending.
+- Agents never run, install or test `separator/` or AudioSep. Headless tests in `any-instrument/tests/` (19 tests, fake separator) are allowed.
 
 ## Files
 - `any_instrument/config.py`: every path, model name, timeout and cache rule.
@@ -27,7 +28,8 @@ description: "Use when DotsEngine work touches any-instrument/ (Phase 1, Python 
 - Cancel sets a `threading.Event`; the provider terminates the process tree (`taskkill /T /F` on Windows). Timeout does the same.
 - Success requires `target.flac`, `residual.flac` and a JSON-object `meta.json` in the output folder. Missing files are an error.
 - `ProviderError` carries the exit code and the last stderr lines. `ProviderCancelled` is a subclass.
-- `cache_params()` must include provider, model, checkpoint and AudioSep config. Device is excluded so CPU/GPU results share a cache entry.
+- `cache_params()` must include provider, model, checkpoint, `AUDIOSEP_CLAP_CHECKPOINT`, and AudioSep config. Device is excluded so CPU/GPU results share a cache entry.
+- `AUDIOSEP_CLAP_CHECKPOINT` is tracked in `any_instrument/config.py`, `CliProvider.cache_params()`, and `--check`.
 
 ## Cache contract
 - Root: `%LOCALAPPDATA%\DotsEngine\any-instrument\cache\` on Windows.
@@ -56,4 +58,4 @@ description: "Use when DotsEngine work touches any-instrument/ (Phase 1, Python 
 - Phase 2 query UI.
 - Phase 3 vocabulary sweep.
 - Phase 4 sequential isolation on the residual.
-- Any real model run. Phase 0 is the owner-run spike in `separator/README.md`.
+- Any real model run beyond the Phase 0 measurement (2026-11-10, 58–61 s wall / 6.9 GB peak RAM per 30 s query, mono output, listening quality pending). See `separator/README.md`.

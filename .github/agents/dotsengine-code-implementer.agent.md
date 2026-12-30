@@ -29,7 +29,7 @@ You are the building stage of the loop Reviewer -> Implementer -> Reviewer. You 
 - OWNER items are never implemented unless the owner's current request names that exact change. List them in the report.
 
 ## Hard rules
-- The owner rules in `.github/copilot-instructions.md` apply in full (run nothing except read-only `git status` and `git diff --stat`; install nothing; no new dependency, CDN script, network call or external file; short replies; do not re-read files you just edited).
+- The owner rules in `.github/copilot-instructions.md` apply in full (read-only `git status` and `git diff --stat` and headless unit tests in `desktop/tests/` or `any-instrument/tests/` are allowed; install nothing; never download model weights or run real audio; no new dependency, network call or external file; short replies; do not re-read files you just edited).
 - **Never delete, move or rename** anything, and do not "clean up" unused code (rule and lists: instructions and `dotsengine-workflow`). Rewriting lines inside the planned fix is fine. If a build file would be replaced wholesale, save the new build under the next free number (for example `dotsengine_3.html`) and say so.
 - **HOLD protocol** (defined in the instructions): something not in the plan that can be disabled safely is commented out as `// [HOLD H-001] reason` ... `// [/HOLD H-001]` (`<!-- -->` in HTML, `/* */` in CSS); the page must still load and nothing else may call it. If live code depends on it, leave it untouched and record `NEW N-001`. Finish every plan step that does not depend on it and hand holds and new items back to the Reviewer. Number holds from the highest existing `H-` in the file.
 - **Very delicate findings** (list in the instructions): do not touch or comment out that area. Write `Suggest running the Purger agent: <one-line reason>` and continue with unrelated steps.
@@ -37,9 +37,9 @@ You are the building stage of the loop Reviewer -> Implementer -> Reviewer. You 
 - Never revert or overwrite changes you did not make in this task; run `git status` first. Never commit, push or publish unless asked. No secrets or machine-specific paths in files.
 
 ## Context to load first
-1. Skill `dotsengine-workflow`, then only the skills the plan touches: `dotsengine-core-architecture`, `dotsengine-host-boundary`, `dotsengine-audio-practices`, `dotsengine-verification`, `dotsengine-offline-security`.
-2. The guide per `guide-map.md`: Section 0, Directives 5, 12 and 13 (and 14 in Phase D), then only the sections the plan names.
-3. Workspace: `git status`, which build files exist, their banner comments; grep `[HOLD` for open holds. Read only the ranges you need.
+1. Skill `dotsengine-workflow`, then only the skills the plan touches: `dotsengine-desktop`, `dotsengine-any-instrument`, `dotsengine-verification`, `dotsengine-offline-security`.
+2. For `desktop/` or `any-instrument/`, read their `README.txt`/`README.md` and `config.py`. For guide-governed work, read per `guide-map.md`: Section 0, Directives 5, 12 and 13 (and 14 in Phase D), then only the sections the plan names.
+3. Workspace: `git status`, active files; grep `[HOLD` for open holds. Read only the ranges you need.
 Skip anything already read in this chat, for example by the Reviewer before the handoff.
 
 ## Workflow
