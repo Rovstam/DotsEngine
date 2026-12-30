@@ -20,20 +20,12 @@ if not "%~1"=="" (
 powershell -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT%"
 if errorlevel 1 (
     echo.
-    echo [DotsEngine] Failed to create the repository root shortcut.
-    echo %CMDCMDLINE% | find /i "/c" >nul && pause
-    exit /b 1
-)
-
-powershell -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT%" -Desktop
-if errorlevel 1 (
-    echo.
-    echo [DotsEngine] Failed to create the Desktop shortcut.
+    echo [DotsEngine] Failed to create the shortcut.
     echo %CMDCMDLINE% | find /i "/c" >nul && pause
     exit /b 1
 )
 
 echo.
-echo Done! Double-click "DotsEngine" on your Desktop or in the DotsEngine folder to launch.
+echo Done! Created DotsEngine.lnk in this folder.
 echo %CMDCMDLINE% | find /i "/c" >nul && pause
 exit /b 0

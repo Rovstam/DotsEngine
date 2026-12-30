@@ -18,7 +18,6 @@ $AllowedModels = @(
 )
 
 $DesktopDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$RepoRoot = Split-Path -Parent $DesktopDir
 $PythonW = Join-Path $DesktopDir ".venv\Scripts\pythonw.exe"
 $MainPy = Join-Path $DesktopDir "main.py"
 
@@ -48,7 +47,7 @@ if ($Desktop) {
         New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
     }
 } else {
-    $TargetDir = $RepoRoot
+    $TargetDir = $DesktopDir
 }
 
 $ShortcutPath = Join-Path $TargetDir "$Name.lnk"
