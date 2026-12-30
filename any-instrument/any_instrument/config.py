@@ -26,6 +26,9 @@ AUDIOSEP_CHECKPOINT = Path(os.environ.get(
     "AUDIOSEP_CHECKPOINT",
     AUDIOSEP_DIR / "checkpoint" / "audiosep_base_4M_steps.ckpt"))
 AUDIOSEP_CONFIG = os.environ.get("AUDIOSEP_CONFIG", "config/audiosep_base.yaml")
+AUDIOSEP_CLAP_CHECKPOINT = Path(os.environ.get(
+    "AUDIOSEP_CLAP_CHECKPOINT",
+    AUDIOSEP_DIR / "checkpoint" / "music_speech_audioset_epoch_15_esc_89.98.pt"))
 DEVICE = os.environ.get("DOTSEPARATOR_DEVICE", "auto")
 
 

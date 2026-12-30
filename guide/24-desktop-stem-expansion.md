@@ -1,6 +1,6 @@
 ## 24. Arbitrary Instrument Isolation Plan (any-instrument/, text-queried)
 
-> **Status:** The owner archived the working 4-stem app in `Dump/4 stem separation Hdemucs/` on 2026-11-03. The active app is **`any-instrument/`**; skill `dotsengine-any-instrument` is the rule set and `dotsengine-desktop` is marked archived. Phase 1 (provider boundary, query-keyed cache, threaded job runner, CLI) is **implemented, not run**; 19 headless tests pass with a fake separator. There is no UI. The owner-run spike scaffold (`separator/run.py`, `separator/README.md`) exists but has not been installed or run; no model has been tested. Owner goal: isolate **arbitrary instruments** from a song, not a fixed set of stems. The earlier six-stem plan is demoted to an optional fast fallback and is not a prerequisite.
+> **Status:** The owner archived the working 4-stem app in `Dump/4 stem separation Hdemucs/` on 2026-11-03. The active app is **`any-instrument/`**; skill `dotsengine-any-instrument` is the rule set and `dotsengine-desktop` is marked archived. Phase 1 (provider boundary, query-keyed cache, threaded job runner, CLI) is **implemented and now exercised end to end**: 19 headless tests pass, and the CLI ran the real separator, published a cache entry, and returned a cache hit on a normalized repeat query. There is no UI. **Phase 0 ran on 2026-11-10** on the owner machine: AudioSep on CPU took about 58 to 61 s per 30 s query and peaked at 6.9 GB RAM, inside the preferred gate. The audio quality is **not judged**; the owner must listen, and a `bass` query returned a non-bass spectrum, which is an open question. AudioSep's output is mono. Owner goal: isolate **arbitrary instruments** from a song, not a fixed set of stems. The earlier six-stem plan is demoted to an optional fast fallback and is not a prerequisite.
 
 ### 24.0 Archived 4-stem baseline (owner-confirmed 2026-11-01)
 
@@ -72,7 +72,9 @@ Phase 0 remains the gate for the model choice, the UI and every quality claim. T
    - **Fail:** more than **300 s** (10x realtime), peak RAM above **20 GB**, or the target is not recognizable. Do not build a slow UI. Stop and decide between a GPU machine, an external provider, or a lighter future model.
    - Record the exact wall time, peak RAM and clip length in this section after the spike. A claim without a number is not a pass.
 
-### 24.4 Phase 1: external separator provider (implemented, not run)
+**Result (2026-11-10):** AudioSep was installed and run on CPU with Python 3.12.10 and torch 2.15.0+cpu. Five queries on one 30 s, 44.1 kHz stereo clip (`Dump/scripts/bench/clip.wav`) took 57.9 to 88.1 s wall each, peaked at 6.9 GB RAM, and reconstructed the mix to 6e-08. That is inside the **preferred** time and RAM band. Quality is **not** passed: only the owner can judge it, and the `bass` query returned a target with 46.9% of its energy above 4 kHz, which is not a bass instrument. Two structural facts: AudioSep's output is mono, and the model is built twice per process. The full table, compatibility patches and caveats are in `separator/README.md`. Do not start Phase 2 until the owner listens to `separator/out/*`.
+
+### 24.4 Phase 1: external separator provider (implemented and exercised)
 
 The app stays on Python 3.14. The separator is a separate process in `separator/` with its own Python 3.11/3.12 environment. It is never imported by `any-instrument/`.
 

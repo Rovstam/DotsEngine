@@ -138,9 +138,19 @@ def main():
     # the working directory, so the process must run from its checkout.
     os.chdir(args.audiosep_dir)
     sys.path.insert(0, str(args.audiosep_dir))
+
+    # AudioSep's checkpoints are old-style pickles. PyTorch 2.6+ refuses them
+    # under the new weights_only default. The files are verified against the
+    # published Hugging Face SHA-256 (see separator/README.md), so load them.
+    os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
     try:
         import torch
-        from pipeline import build_audiosep, inference
+        from pipeline import build_audiosep
+        try:
+            from pipeline import inference as run_inference
+        except ImportError:
+            # AudioSep renamed inference() to separate_audio().
+            from pipeline import separate_audio as run_inference
     except Exception as exc:
         raise SystemExit(f"could not import AudioSep from {args.audiosep_dir}: {exc}") from exc
 
@@ -175,7 +185,7 @@ def main():
         emit("separating", query=args.query, source_sr=source_sr,
              duration_s=round(duration_s, 3))
         inference_started = time.perf_counter()
-        inference(model, str(args.input), args.query, str(raw_target), device)
+        run_inference(model, str(args.input), args.query, str(raw_target), device)
         inference_seconds = time.perf_counter() - inference_started
         if not raw_target.is_file():
             raise SystemExit(f"AudioSep did not write {raw_target}")

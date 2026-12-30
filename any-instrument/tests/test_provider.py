@@ -52,6 +52,8 @@ class ProviderTests(unittest.TestCase):
         self.audiosep.mkdir()
         self.checkpoint = self.root / "fake.ckpt"
         self.checkpoint.write_bytes(b"fake")
+        self.clap_checkpoint = self.root / "fake-clap.pt"
+        self.clap_checkpoint.write_bytes(b"fake")
 
     def script(self, text):
         path = self.root / "fake_run.py"
@@ -64,6 +66,7 @@ class ProviderTests(unittest.TestCase):
             separator_run=script or self.script(SUCCESS),
             audiosep_dir=self.audiosep,
             checkpoint=self.checkpoint,
+            clap_checkpoint=self.clap_checkpoint,
             config_yaml="fake.yaml",
             device="cpu",
             timeout_s=timeout_s,
@@ -92,7 +95,8 @@ class ProviderTests(unittest.TestCase):
     def test_check_paths(self):
         rows = self.provider().check_paths()
         names = [name for name, _, _ in rows]
-        self.assertEqual(names, ["python", "separator", "AudioSep", "checkpoint"])
+        self.assertEqual(names, ["python", "separator", "AudioSep", "checkpoint",
+                                 "clap-checkpoint"])
         self.assertTrue(all(ok for _, _, ok in rows))
 
     def test_nonzero_exit_includes_stderr(self):

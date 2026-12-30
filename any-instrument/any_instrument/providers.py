@@ -96,12 +96,13 @@ class CliProvider:
     """Run `separator/run.py` in the separator's own Python interpreter."""
 
     def __init__(self, *, python=None, separator_run=None, audiosep_dir=None,
-                 checkpoint=None, config_yaml=None, device=None, timeout_s=None,
-                 model=None, name=None):
+                 checkpoint=None, clap_checkpoint=None, config_yaml=None,
+                 device=None, timeout_s=None, model=None, name=None):
         self.python = Path(python or config.SEPARATOR_PYTHON)
         self.separator_run = Path(separator_run or config.SEPARATOR_RUN)
         self.audiosep_dir = Path(audiosep_dir or config.AUDIOSEP_DIR)
         self.checkpoint = Path(checkpoint or config.AUDIOSEP_CHECKPOINT)
+        self.clap_checkpoint = Path(clap_checkpoint or config.AUDIOSEP_CLAP_CHECKPOINT)
         self.config_yaml = str(config_yaml or config.AUDIOSEP_CONFIG)
         self.device = str(device if device is not None else config.DEVICE)
         self.timeout_s = float(timeout_s if timeout_s is not None else config.PROVIDER_TIMEOUT_S)
@@ -114,6 +115,7 @@ class CliProvider:
             "provider": self.name,
             "model": self.model,
             "checkpoint": str(self.checkpoint),
+            "clap_checkpoint": str(self.clap_checkpoint),
             "config": self.config_yaml,
         }
 
@@ -123,6 +125,7 @@ class CliProvider:
             ("separator", self.separator_run, self.separator_run.is_file()),
             ("AudioSep", self.audiosep_dir, self.audiosep_dir.is_dir()),
             ("checkpoint", self.checkpoint, self.checkpoint.is_file()),
+            ("clap-checkpoint", self.clap_checkpoint, self.clap_checkpoint.is_file()),
         ]
 
     def command(self, source, query, out_dir):

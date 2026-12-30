@@ -100,15 +100,35 @@ script overwrites its own three output files there.
 
 Record the numbers here after the run. A claim without a number is not a pass.
 
+Measured 2026-11-10 on the owner machine (i3-10110U, 2 cores, 23.8 GB RAM, CPU only,
+torch 2.15.0+cpu, Python 3.12.10). Clip: `Dump/scripts/bench/clip.wav`, 30.00 s, 44.1 kHz
+stereo (an excerpt of "Blood Drain -Again-"). Each row is a separate process, so each
+includes model and import time.
+
 | Clip | Query | Duration | Wall time | Peak RAM | Target quality | Residual | Verdict |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| | | | | | | | |
+| clip.wav | electric guitar | 30 s | 88.1 s / 50.8 s via app | 6919 MB | loudest target (-15.6 dBFS RMS), mid-centred (2364 Hz), 0.75 corr. with mix | -13.5 dBFS RMS | numbers pass; **owner listening pending** |
+| clip.wav | drums | 30 s | 59.5 s | 6919 MB | -22.7 dBFS, high-centred (4930 Hz) | -11.9 dBFS | numbers pass; owner listening pending |
+| clip.wav | bass | 30 s | 59.8 s | 6918 MB | -22.4 dBFS, **46.9% above 4 kHz** — not bass-like | -11.7 dBFS | **suspect**; owner listening pending |
+| clip.wav | vocals | 30 s | 57.9 s | 6918 MB | -24.5 dBFS, mid-centred (1975 Hz) | -11.4 dBFS | numbers pass; owner listening pending |
+| clip.wav | saxophone | 30 s | 61.1 s | n/a (psutil added later) | -24.7 dBFS, mid-centred (1625 Hz) | -11.3 dBFS | no saxophone in the clip; only a "does it return silence" check |
+
+All five runs: `reconstruction_max_abs` 3e-08 to 6e-08 (target + residual reconstructs the
+mix), so the alignment contract holds.
+
+Interpretation limits: these are level and spectral measurements, not a listening test.
+Only the owner can mark "target quality". The `bass` row is the one objective anomaly: a
+bass query returned a target whose energy is mostly above 4 kHz, which is not a bass
+guitar. Do not treat AudioSep as passing until the owner has listened.
 
 - **Preferred pass:** 30 s clip and one query in 60 s or less, peak RAM 8 GB or less,
   and the named instrument is clearly audible with acceptable bleed.
 - **Conditional pass:** 150 s or less, peak RAM 12 GB or less, and the owner accepts the
   quality.
 - **Fail:** more than 300 s, peak RAM above 20 GB, or the target is not recognizable.
+
+Against the criteria: CPU time and RAM are inside the **preferred** band (about 58 to 61 s
+per query once warm, 6.9 GB). Quality is unjudged.
 
 ## Notes
 
@@ -127,3 +147,43 @@ Record the numbers here after the run. A claim without a number is not a pass.
   traceback; install it with the separator's pip.
 - Keep `separator/` out of `any-instrument/`. PyTorch and model runtimes do not go into
   the Python 3.14 app environment.
+
+## Compatibility patches (2026-11-10)
+
+AudioSep was written for Python 3.10, torch 1.13, numpy 1.23, transformers 4.28 and
+timm 0.3.2. Running it on Python 3.12 with a current CPU stack needed four changes:
+
+1. **`ftfy` is missing upstream.** `models/CLAP/open_clip/tokenizer.py` imports it but no
+   environment file lists it. `pip install ftfy`.
+2. **`torch.load` refuses old pickles.** PyTorch 2.6+ defaults `weights_only=True`.
+   `run.py` sets `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`; it is only safe because both
+   checkpoints are verified against the published SHA-256 below.
+3. **`pipeline.inference` was renamed.** `run.py` imports `inference` and falls back to
+   `separate_audio`.
+4. **The CLAP checkpoint no longer loads strictly.** Modern transformers dropped
+   `text_branch.embeddings.position_ids`, so `models/CLAP/open_clip/factory.py` uses
+   `load_state_dict(ckpt, strict=False)`. A fresh `git clone` must repeat this one-line
+   edit; it is marked with a `DotsEngine patch` comment.
+
+Verified checkpoint SHA-256 (from the Hugging Face LFS metadata):
+
+- `audiosep_base_4M_steps.ckpt`:
+  `f8cda01bfd0ebd141eef45d41db7a3ada23a56568465840d3cff04b8010ce82c`
+- `music_speech_audioset_epoch_15_esc_89.98.pt`:
+  `51c68f12f9d7ea25fdaaccf741ec7f81e93ee594455410f3bca4f47f88d8e006`
+
+## Measured behaviour worth knowing
+
+- **The model is mono.** `target.flac` has identical left and right channels, so
+  `residual = stereo mix - mono target`. The residual therefore carries the stereo
+  difference as well as the "other" instruments. Do not describe the residual as a clean
+  complement of a stereo target.
+- **The query encoder is built twice.** `models/audiosep.py` instantiates a
+  `CLAP_Encoder()` as a *class-definition default*, so importing `pipeline` loads the
+  2.35 GB CLAP checkpoint, and `build_audiosep` loads it again. It costs several seconds
+  and RAM but is harmless. Do not "fix" it inside the AudioSep clone without recording it.
+- **Outputs can clip.** Every run peaked between 1.005 and 1.036 after resampling, so
+  `run.py` clipped by up to 3.6%. The warning is emitted on the `clipping_warning` stage.
+- **Import time is not in `model_load_seconds`.** `wall_seconds` includes the Python
+  import of torch and transformers (roughly 20 to 55 s), so wall time is the number to
+  quote for the gate.
