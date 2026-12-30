@@ -31,6 +31,16 @@ Run
   desktop\.venv\Scripts\python.exe desktop\main.py --model deformer_s "C:\path\to\song.mp3"
   desktop\.venv\Scripts\python.exe desktop\main.py --model htdemucs "C:\path\to\song.mp3"
 
+Quick launch (Windows)
+----------------------
+  Double-click desktop\launch.vbs (no console flash) or desktop\launch.bat,
+  or drag and drop an audio file onto either file.
+
+  Generate a Windows shortcut (.lnk in repo root, or on Desktop with -Desktop;
+  optional -Model htdemucs):
+    powershell -ExecutionPolicy Bypass -File desktop\make_shortcut.ps1
+    powershell -ExecutionPolicy Bypass -File desktop\make_shortcut.ps1 -Desktop
+
 Cache, logs, and settings
 -------------------------
   Cache:    %LOCALAPPDATA%\DotsEngine\cache-deformer\<model>\<sha256>
