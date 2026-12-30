@@ -34,7 +34,7 @@ Active Python desktop stem player and real-time oscilloscope grid. Uses **`faceb
 - `main.py`: entry point, logging setup, uncaught-exception hook, `--model` handling.
 - `requirements.txt`: Python dependencies (PyTorch/torchaudio CPU wheels installed separately; optional `demucs-onnx` + `onnxruntime`).
 - `README.txt`: setup, launch, cache paths, env vars, shortcuts, test command.
-- Windows launchers: `launch.vbs` (no console flash), `launch.bat`, `make_shortcut.ps1` (creates `.lnk` in repo root or Desktop with `-Desktop`; optional `-Model`).
+- Windows launchers: `make_shortcut.cmd` (double-click to create `.lnk` in repo root and Desktop; forwards CLI args to `make_shortcut.ps1`), `launch.vbs` (no console flash), `launch.bat`, `make_shortcut.ps1` (creates `.lnk` in repo root or Desktop with `-Desktop`; optional `-Model`).
 - `tests/`: 24 headless unit tests (mocked backends/audio, runnable with `QT_QPA_PLATFORM=offscreen`).
 - Git-ignored generated/local items: `desktop/.venv/`, `desktop/DeFormer/`, `desktop/checkpoints/`, `desktop/dotsengine.log`.
 

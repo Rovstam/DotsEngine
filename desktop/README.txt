@@ -33,13 +33,13 @@ Run
 
 Quick launch (Windows)
 ----------------------
-  Double-click desktop\launch.vbs (no console flash) or desktop\launch.bat,
-  or drag and drop an audio file onto either file.
+  Double-click desktop\make_shortcut.cmd to generate DotsEngine.lnk on your
+  Desktop and in the repo root (no shell needed), or double-click
+  desktop\launch.vbs (no console flash) or desktop\launch.bat directly.
+  You can also drag and drop an audio file onto either launcher.
 
-  Generate a Windows shortcut (.lnk in repo root, or on Desktop with -Desktop;
-  optional -Model htdemucs):
-    powershell -ExecutionPolicy Bypass -File desktop\make_shortcut.ps1
-    powershell -ExecutionPolicy Bypass -File desktop\make_shortcut.ps1 -Desktop
+  Optional PowerShell command (e.g. to pin a specific -Model):
+    powershell -ExecutionPolicy Bypass -File desktop\make_shortcut.ps1 -Desktop -Model htdemucs
 
 Cache, logs, and settings
 -------------------------
