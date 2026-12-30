@@ -3,10 +3,20 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 
 
+def _ensure_stdio() -> None:
+    """Under pythonw.exe on Windows, sys.stdout/sys.stderr can be None; bind them to os.devnull."""
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+
 def setup_logging() -> None:
+    _ensure_stdio()
     import config
 
     logger = logging.getLogger("dotsengine")
@@ -44,6 +54,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _ensure_stdio()
     args = parse_args(argv)
     setup_logging()
 

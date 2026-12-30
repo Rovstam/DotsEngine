@@ -292,5 +292,52 @@ class TestScan(unittest.TestCase):
             self.assertTrue(job_d.cancel())
 
 
+    def test_separate_file_handles_none_stdio(self):
+        captured = {}
+        fake_deformer = _make_fake_deformer(captured)
+        orig_load_model = fake_deformer.load_model
+
+        def load_model_writing_stdio(checkpoint, device="cpu"):
+            sys.stderr.write("downloading...\n")
+            sys.stdout.write("ok\n")
+            return orig_load_model(checkpoint, device=device)
+
+        fake_deformer.load_model = load_model_writing_stdio
+
+        ckpt_dir = self.root / "checkpoints"
+        data_root = self.root / "data"
+        ckpt_dir.mkdir()
+        data_root.mkdir()
+        temp_dir = self.root / ".tmp-none-stdio"
+
+        orig_stdout, orig_stderr = sys.stdout, sys.stderr
+        try:
+            with (
+                mock.patch.object(scan, "_import_deformer", return_value=fake_deformer),
+                mock.patch.object(config, "CHECKPOINTS_DIR", ckpt_dir),
+                mock.patch.object(config, "DATA_ROOT", data_root),
+                mock.patch.object(config, "DEFORMER_CHECKPOINT", ""),
+                mock.patch.object(config, "MODEL_NAME", "deformer_s"),
+                mock.patch.object(sys, "stdout", None),
+                mock.patch.object(sys, "stderr", None),
+            ):
+                try:
+                    meta = scan.separate_file(
+                        self.audio_path, temp_dir, "0" * 64, model_name="deformer_s"
+                    )
+                finally:
+                    for stream in (sys.stdout, sys.stderr):
+                        if stream is not None and stream not in (orig_stdout, orig_stderr):
+                            stream.close()
+        finally:
+            sys.stdout = orig_stdout
+            sys.stderr = orig_stderr
+
+        self.assertEqual(meta["backend"], "deformer")
+        self.assertEqual(meta["model_name"], "deformer_s")
+        for name in config.DEFORMER_STEMS:
+            self.assertTrue((temp_dir / f"{name}.flac").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

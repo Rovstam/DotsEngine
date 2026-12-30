@@ -18,6 +18,14 @@ import config
 log = logging.getLogger("dotsengine.scan")
 
 
+def _ensure_stdio() -> None:
+    """Under pythonw.exe on Windows, sys.stdout/sys.stderr can be None; bind them to os.devnull."""
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+
 def _import_deformer():
     """Import the deformer package, falling back to config.DEFORMER_DIR on sys.path."""
     try:
@@ -257,6 +265,7 @@ def separate_file(
     out_queue=None,
 ) -> dict:
     """Run stem separation for one audio file into temp_dir and return meta dict."""
+    _ensure_stdio()
     model_used = model_name or config.MODEL_NAME
     backend = config.model_backend(model_used)
     if backend == "deformer":
@@ -283,6 +292,7 @@ def separate_file(
 
 def scan_worker(src, temp_dir, sha, out_queue, model_name=None, device=None) -> None:
     """Runs in a child process. Reports ('stage' | 'done' | 'error', payload) on out_queue."""
+    _ensure_stdio()
     try:
         try:
             import psutil
