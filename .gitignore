@@ -6,3 +6,7 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+desktop/.venv/
+desktop/DeFormer/
+desktop/checkpoints/
+desktop/dotsengine.log

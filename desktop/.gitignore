@@ -1,0 +1,6 @@
+.venv/
+DeFormer/
+checkpoints/
+dotsengine.log
+__pycache__/
+*.pyc

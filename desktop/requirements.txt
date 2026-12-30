@@ -1,0 +1,13 @@
+# Install CPU-only PyTorch first on CPU-only machines:
+#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+# Then install these desktop dependencies and DeFormer in editable mode:
+#   pip install -r desktop/requirements.txt
+#   pip install -e desktop/DeFormer --no-deps
+
+PySide6>=6.8
+numpy>=1.24
+soundfile>=0.12
+sounddevice>=0.5
+psutil>=6.0
+torch>=2.6
+torchaudio>=2.6
