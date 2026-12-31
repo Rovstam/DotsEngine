@@ -238,6 +238,34 @@ class TestDynamicStems(unittest.TestCase):
                 for mo in res.song.mono:
                     self.assertEqual(mo.shape, (n,))
 
+    def test_progress_and_cooperative_cancel(self):
+        song = _synth_splittable_6_stems(sr=16000, duration_s=1.0, silent_vocals=True)
+        events: list[tuple[float, str]] = []
+        dynamic.build_dynamic_stems(song, on_progress=lambda frac, stage: events.append((frac, stage)))
+
+        self.assertGreaterEqual(len(events), 4)
+        fractions = [f for f, _ in events]
+        stages_lower = " | ".join(s.lower() for _, s in events)
+        for f in fractions:
+            self.assertGreaterEqual(f, 0.0)
+            self.assertLessEqual(f, 1.0)
+        for prev, curr in zip(fractions, fractions[1:]):
+            self.assertLessEqual(prev, curr)
+        self.assertLessEqual(fractions[0], 0.05)
+        self.assertEqual(fractions[-1], 1.0)
+        for expected in ("drums", "other", "guitar"):
+            self.assertIn(expected, stages_lower)
+
+        checks = {"count": 0}
+
+        def cancel_after_two() -> bool:
+            checks["count"] += 1
+            return checks["count"] > 2
+
+        with self.assertRaises(dynamic.DynamicCancelled):
+            dynamic.build_dynamic_stems(song, cancel_check=cancel_after_two)
+        self.assertEqual(checks["count"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

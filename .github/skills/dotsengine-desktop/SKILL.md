@@ -1,6 +1,6 @@
 ---
 name: dotsengine-desktop
-description: "Use for the active DotsEngine desktop app in desktop/ (Python 3.12, PySide6, CPU-only Windows target): Demucs htdemucs_6s 6-stem fast CPU default (htdemucs 4-stem and optional DeFormer 12-stem), pure-NumPy additive Dynamic Stems DSP with live toggle, automatic Windows audio output hot-switching, model-scoped cache and SQLite index, spawned scanner worker, dynamic N-stem player, scope grid, Windows launchers, and 40 headless tests."
+description: "Use for the active DotsEngine desktop app in desktop/ (Python 3.12, PySide6, CPU-only Windows target): Demucs htdemucs_6s 6-stem fast CPU default (htdemucs 4-stem and optional DeFormer 12-stem), pure-NumPy additive Dynamic Stems DSP with live toggle, automatic Windows audio output hot-switching, model-scoped cache and SQLite index, spawned scanner worker, dynamic N-stem player, scope grid, Windows launchers, and 44 headless tests."
 ---
 
 # DotsEngine Desktop App (`desktop/`)
@@ -32,12 +32,12 @@ Active Python desktop stem player and real-time oscilloscope grid. Uses **`Demuc
 - `scan.py`: spawned worker process (`mp.get_context("spawn")`), testable `separate_file()` core, DeFormer & lazy Demucs backend dispatch, parent-side `ScanJob`.
 - `player.py`: `sounddevice` output stream, dynamic N-stem mixing with stereo gain ramping, latency-compensated playhead, `reopen(refresh=True)`, `refresh_audio_backend()`, and Windows `default_output_endpoint_id()` for automatic output hot-switching.
 - `scope.py`: `StemTracer` (trigger, period, auto-gain) and `ScopeGrid` widget (4-column default, 12 distinct colors with safe modulo indexing).
-- `ui.py`: `MainWindow`, model selector dropdown (auto-loads if cached; `Scan with model` / `R` if uncached), live `Dynamic stems` checkbox (`DynamicThread`, caches `DynamicResult`, preserves playhead/playing state on toggle), automatic Windows audio output device hot-switching (Speakers ↔ Bluetooth), dynamic stem mute/solo grid, `SettingsDialog` (grid/scope options plus DeFormer overlap & CPU threads; preserves `model_name` and `dynamic_stems`), transport, drag-and-drop.
+- `ui.py`: `MainWindow`, model selector dropdown (auto-loads if cached; `Scan with model` / `R` if uncached; `Rescan...` confirmation button to atomically replace cached stems), live activity progress bar with cooperative cancel (loading, scanning, and Dynamic Stems), live `Dynamic stems` checkbox (`DynamicThread`, caches `DynamicResult`, preserves playhead/playing state on toggle), automatic Windows audio output device hot-switching (Speakers ↔ Bluetooth), dynamic stem mute/solo grid, `SettingsDialog` (grid/scope options plus DeFormer overlap & CPU threads; preserves `model_name` and `dynamic_stems`), transport, drag-and-drop.
 - `main.py`: entry point, logging setup, uncaught-exception hook, `--model` handling.
 - `requirements.txt`: Python dependencies (PyTorch/torchaudio CPU wheels installed separately; `demucs-onnx` + `onnxruntime` for default Demucs backend).
 - `README.txt`: setup, launch, Dynamic stems, audio hot-switching, cache paths, env vars, shortcuts, test command.
 - Windows launchers: `make_shortcut.cmd` (double-click to create `.lnk` in the script's folder; forwards CLI args to `make_shortcut.ps1`), `launch.vbs` (no console flash), `launch.bat`, `make_shortcut.ps1` (creates `.lnk` in the script's folder by default; optional `-Desktop`, `-OutDir`, `-Model`).
-- `tests/`: 40 headless unit tests (mocked backends/audio, runnable with `QT_QPA_PLATFORM=offscreen`), including `test_dynamic.py`.
+- `tests/`: 44 headless unit tests (mocked backends/audio, runnable with `QT_QPA_PLATFORM=offscreen`), including `test_dynamic.py`.
 - Git-ignored generated/local items: `desktop/.venv/`, `desktop/DeFormer/`, `desktop/checkpoints/`, `desktop/dotsengine.log`.
 
 ## Cache and Database
@@ -72,7 +72,7 @@ Active Python desktop stem player and real-time oscilloscope grid. Uses **`Demuc
   ```powershell
   $env:QT_QPA_PLATFORM="offscreen"; desktop\.venv\Scripts\python.exe -m unittest discover -s desktop/tests -v
   ```
-  (40 tests using mocked backends/audio; never download weights or run real audio unprompted.)
+  (44 tests using mocked backends/audio; never download weights or run real audio unprompted.)
 
 ## Rules for Changes
 - Put tunables in `config.py`. Keep functions small and well-typed.

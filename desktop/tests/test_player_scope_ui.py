@@ -453,6 +453,120 @@ class TestOffscreenUI(unittest.TestCase):
         self.assertEqual(window._audio_endpoint_id, "bluetooth-id")
         self.assertIn("switched", window.status.currentMessage().lower())
 
+    def test_main_window_rescan_button_and_confirmation(self):
+        src_file = Path(self._tmp.name) / "real_song.wav"
+        src_file.write_bytes(b"placeholder")
+        sr = 8000
+        stems = config.DEMUCS_6_STEMS
+        stereo = [np.zeros((80, 2), dtype=np.float32) for _ in stems]
+        mono = [np.zeros((80,), dtype=np.float32) for _ in stems]
+        song = cache.Song(
+            sha="a" * 64,
+            path=str(src_file),
+            title="Rescan Test Song",
+            duration=0.01,
+            sr=sr,
+            stereo=stereo,
+            mono=mono,
+            model="htdemucs_6s",
+            stems=stems,
+        )
+
+        with (
+            mock.patch.object(player.sd, "OutputStream", _FakeOutputStream),
+            mock.patch.object(ui, "default_output_endpoint_id", return_value="spk-1"),
+        ):
+            window = ui.MainWindow()
+            self.addCleanup(window.close)
+            window._set_song(song)
+            self._app.processEvents()
+
+            self.assertFalse(window.rescan_btn.isHidden())
+            self.assertEqual(window.rescan_btn.text(), "Rescan...")
+
+            idx_4 = window.model_combo.findData("htdemucs")
+            self.assertGreaterEqual(idx_4, 0)
+            window.model_combo.setCurrentIndex(idx_4)
+            self._app.processEvents()
+            self.assertEqual(window.rescan_btn.text(), "Scan with model")
+
+            idx_6 = window.model_combo.findData("htdemucs_6s")
+            self.assertGreaterEqual(idx_6, 0)
+            window.model_combo.setCurrentIndex(idx_6)
+            self._app.processEvents()
+            self.assertEqual(window.rescan_btn.text(), "Rescan...")
+
+            # Cancelled confirmation keeps existing cache and does not start scan
+            with (
+                mock.patch.object(window, "_confirm_rescan", return_value=False) as mock_confirm,
+                mock.patch.object(window, "_begin_scan") as mock_begin,
+            ):
+                window.rescan_current()
+                mock_confirm.assert_called_once_with("Rescan Test Song", "htdemucs_6s")
+                mock_begin.assert_not_called()
+                status_msg = window.status.currentMessage().lower()
+                self.assertIn("cancelled", status_msg)
+                self.assertIn("kept", status_msg)
+
+            # Accepted confirmation starts scan with replace_existing=True
+            with (
+                mock.patch.object(window, "_confirm_rescan", return_value=True) as mock_confirm,
+                mock.patch.object(window, "_begin_scan") as mock_begin,
+            ):
+                window.rescan_current()
+                mock_confirm.assert_called_once_with("Rescan Test Song", "htdemucs_6s")
+                mock_begin.assert_called_once_with(
+                    str(src_file), song.sha, song.duration, "htdemucs_6s", replace_existing=True
+                )
+
+    def test_main_window_cached_load_shows_raw_immediately_and_supports_dynamic_cancel(self):
+        sr = 8000
+        stems = config.DEMUCS_6_STEMS
+        stereo = [np.zeros((80, 2), dtype=np.float32) for _ in stems]
+        mono = [np.zeros((80,), dtype=np.float32) for _ in stems]
+        raw_song = cache.Song(
+            sha="b" * 64,
+            path="cached_song.wav",
+            title="Cached Raw Song",
+            duration=0.01,
+            sr=sr,
+            stereo=stereo,
+            mono=mono,
+            model="htdemucs_6s",
+            stems=stems,
+        )
+
+        settings = dict(ui.DEFAULT_SETTINGS)
+        settings["dynamic_stems"] = True
+        ui.save_settings(settings)
+
+        with (
+            mock.patch.object(player.sd, "OutputStream", _FakeOutputStream),
+            mock.patch.object(ui, "default_output_endpoint_id", return_value="spk-1"),
+            mock.patch.object(ui.MainWindow, "_start_dynamic") as mock_start_dynamic,
+        ):
+            window = ui.MainWindow()
+            self.addCleanup(window.close)
+            self.assertTrue(window.dynamic_check.isChecked())
+
+            window._on_loaded(("cached", raw_song))
+            self._app.processEvents()
+
+            self.assertIs(window.song, raw_song)
+            self.assertIsNotNone(window.player)
+            self.assertFalse(window.scan_bar.isHidden())
+            self.assertFalse(window.cancel_btn.isHidden())
+            self.assertEqual(window.cancel_btn.text(), "Cancel dynamic")
+            mock_start_dynamic.assert_called_once_with(raw_song, preserve_transport=True)
+
+            # Simulate cooperative cancellation finishing
+            window._on_dynamic_done(("cancelled", None, True))
+            self._app.processEvents()
+            self.assertFalse(window.dynamic_check.isChecked())
+            self.assertTrue(window.scan_bar.isHidden())
+            self.assertFalse(window._busy)
+            self.assertIs(window.song, raw_song)
+
 
 if __name__ == "__main__":
     unittest.main()

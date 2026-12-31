@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import sys
 import tempfile
@@ -230,6 +231,49 @@ class TestCache(unittest.TestCase):
         _write_temp_cache(t_dup, config.DEMUCS_4_STEMS)
         with self.assertRaises(FileExistsError):
             cache.publish(t_dup, sha, model="htdemucs")
+
+    def test_publish_replace_existing_swaps_atomically_and_rolls_back(self):
+        sha = "f" * 64
+        t1 = cache.new_temp_dir(sha, model="htdemucs")
+        _write_temp_cache(t1, config.DEMUCS_4_STEMS, title="Old Title")
+        final = cache.publish(t1, sha, model="htdemucs")
+        self.assertEqual(cache.read_meta(sha, model="htdemucs")["title"], "Old Title")
+
+        # Default replace_existing=False still raises FileExistsError
+        t2 = cache.new_temp_dir(sha, model="htdemucs")
+        _write_temp_cache(t2, config.DEMUCS_4_STEMS, title="New Title")
+        with self.assertRaises(FileExistsError):
+            cache.publish(t2, sha, model="htdemucs", replace_existing=False)
+
+        # replace_existing=True swaps atomically and leaves no .tmp-old-* backup behind
+        swapped = cache.publish(t2, sha, model="htdemucs", replace_existing=True)
+        self.assertEqual(swapped, final)
+        self.assertTrue(cache.is_complete(sha, model="htdemucs"))
+        self.assertEqual(cache.read_meta(sha, model="htdemucs")["title"], "New Title")
+        leftovers = list(final.parent.glob(f"{config.TEMP_PREFIX}old-*"))
+        self.assertEqual(leftovers, [])
+
+        # Rollback: 1st os.replace (final -> backup) succeeds, 2nd (temp -> final) fails,
+        # 3rd (backup -> final) restores the previous complete cache.
+        t3 = cache.new_temp_dir(sha, model="htdemucs")
+        _write_temp_cache(t3, config.DEMUCS_4_STEMS, title="Failed Title")
+        real_replace = os.replace
+        calls = {"count": 0}
+
+        def flaky_replace(src, dst):
+            calls["count"] += 1
+            if calls["count"] == 2:
+                raise OSError("disk full")
+            return real_replace(src, dst)
+
+        with mock.patch("cache.os.replace", side_effect=flaky_replace):
+            with self.assertRaises(OSError):
+                cache.publish(t3, sha, model="htdemucs", replace_existing=True)
+
+        self.assertEqual(calls["count"], 3)
+        self.assertTrue(cache.is_complete(sha, model="htdemucs"))
+        self.assertEqual(cache.read_meta(sha, model="htdemucs")["title"], "New Title")
+        self.assertEqual(list(final.parent.glob(f"{config.TEMP_PREFIX}old-*")), [])
 
     def test_discard_temp_safety(self):
         non_temp = self.cache_root / "regular-folder"
