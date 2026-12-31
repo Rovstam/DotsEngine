@@ -31,13 +31,15 @@ def _get_qapp() -> QApplication:
 
 
 class _FakeOutputStream:
-    def __init__(self, samplerate, blocksize, channels, dtype, latency, callback):
+    def __init__(self, samplerate, blocksize, channels, dtype, latency, callback, device=None):
         self.samplerate = samplerate
         self.blocksize = blocksize
         self.channels = channels
         self.dtype = dtype
         self.latency = 0.01
         self.callback = callback
+        self.device = device
+        self.active = True
         self.started = False
         self.aborted = False
         self.closed = False
@@ -50,6 +52,7 @@ class _FakeOutputStream:
 
     def close(self):
         self.closed = True
+        self.active = False
 
 
 class TestPlayer(unittest.TestCase):
@@ -132,6 +135,76 @@ class TestPlayer(unittest.TestCase):
                 out4 = np.zeros((10, 2), dtype=np.float32)
                 p._callback(out4, 10, None, 0)
                 np.testing.assert_allclose(out4, 0.075, atol=1e-5)
+
+    def test_player_reopen_preserves_state(self):
+        stems = [np.full((500, 2), 0.25, dtype=np.float32) for _ in range(4)]
+        with mock.patch.object(player.sd, "OutputStream", _FakeOutputStream) as _cls, \
+             mock.patch.object(player, "refresh_audio_backend") as mock_refresh:
+            p = player.Player(stems, 1000)
+            self.addCleanup(p.close)
+
+            old_stream = p._stream
+            p.set_volume(0.6)
+            p.set_gains([1.0, 0.0, 0.5, 1.0])
+            p.seek(120)
+            p.play()
+
+            p.reopen(refresh=True)
+
+            self.assertTrue(old_stream.aborted)
+            self.assertTrue(old_stream.closed)
+            self.assertFalse(old_stream.active)
+            mock_refresh.assert_called_once_with()
+            self.assertIsNot(p._stream, old_stream)
+            self.assertTrue(p._stream.started)
+            self.assertTrue(p._stream.active)
+            self.assertTrue(p.playing)
+            self.assertEqual(p.volume, 0.6)
+            self.assertEqual(p.gains, [1.0, 0.0, 0.5, 1.0])
+            # reopen() captures position() (120 - 10 latency = 110) and restores _pos = 110;
+            # while playing, position() subtracts latency_frames (0.01 * 1000 = 10) again.
+            self.assertEqual(p._pos, 110)
+            self.assertEqual(p.position(), 100)
+
+    def test_player_reopen_retry_after_failure(self):
+        stems = [np.full((500, 2), 0.25, dtype=np.float32) for _ in range(4)]
+        attempts = {"count": 0}
+
+        def flaky_stream(*args, **kwargs):
+            attempts["count"] += 1
+            if attempts["count"] == 2:
+                raise RuntimeError("bluetooth busy")
+            return _FakeOutputStream(*args, **kwargs)
+
+        with mock.patch.object(player.sd, "OutputStream", side_effect=flaky_stream), \
+             mock.patch.object(player, "refresh_audio_backend"):
+            p = player.Player(stems, 1000)
+            self.addCleanup(p.close)
+
+            p.seek(150)
+            p.play()
+
+            # First reopen fails mid-handshake
+            with self.assertRaises(RuntimeError):
+                p.reopen(refresh=True)
+
+            self.assertIsNone(p._stream)
+            self.assertFalse(p.is_stream_active())
+            self.assertFalse(p.playing)
+            # position() must not crash while disconnected and must keep saved pos (150 - 10 = 140)
+            self.assertEqual(p.position(), 140)
+
+            # Second reopen succeeds and restores playing=True and pos
+            p.reopen(refresh=True)
+            self.assertIsNotNone(p._stream)
+            self.assertTrue(p.is_stream_active())
+            self.assertTrue(p.playing)
+            self.assertEqual(p._pos, 140)
+            self.assertEqual(p.position(), 130)
+
+    def test_default_output_endpoint_id_safe(self):
+        result = player.default_output_endpoint_id()
+        self.assertTrue(result is None or isinstance(result, str))
 
 
 class TestScope(unittest.TestCase):
@@ -271,6 +344,26 @@ class TestOffscreenUI(unittest.TestCase):
         self.assertEqual(vals["model_name"], "htdemucs_6s")
         self.assertEqual(vals["deformer_overlap"], 0.5)
         self.assertEqual(vals["scan_threads"], 2)
+
+    def test_main_window_auto_switches_audio_device(self):
+        window = ui.MainWindow()
+        self.addCleanup(window.close)
+
+        fake_player = mock.Mock()
+        fake_player.is_stream_active.return_value = True
+        fake_player.position.return_value = 0
+        fake_player.consume_ended.return_value = False
+        window.song = mock.Mock()
+        window.player = fake_player
+        window._audio_endpoint_id = "speakers-id"
+        window._last_device_check = 0.0
+
+        with mock.patch.object(ui, "default_output_endpoint_id", return_value="bluetooth-id"):
+            window._check_audio_device(config.AUDIO_DEVICE_POLL_S + 0.1)
+
+        fake_player.reopen.assert_called_once_with(refresh=True)
+        self.assertEqual(window._audio_endpoint_id, "bluetooth-id")
+        self.assertIn("switched", window.status.currentMessage().lower())
 
 
 if __name__ == "__main__":

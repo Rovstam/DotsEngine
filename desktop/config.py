@@ -187,6 +187,7 @@ def resolve_checkpoint(model_name: str | None = None) -> str:
 # Audio playback
 AUDIO_BLOCKSIZE = 1024
 AUDIO_LATENCY = "low"
+AUDIO_DEVICE_POLL_S = 1.0
 VOLUME_DEFAULT = 0.8
 GAIN_RAMP_MS = 8
 SEEK_STEPS = 1000

@@ -32,7 +32,7 @@ import cache
 import config
 import db
 import scan
-from player import Player
+from player import Player, default_output_endpoint_id, refresh_audio_backend
 from scope import ScopeGrid
 
 log = logging.getLogger("dotsengine.ui")
@@ -225,6 +225,10 @@ class MainWindow(QMainWindow):
         self._mute_btns: list[QPushButton] = []
         self._solo_btns: list[QPushButton] = []
         self._last_tick = time.perf_counter()
+        self._audio_endpoint_id = default_output_endpoint_id()
+        self._last_device_check = time.perf_counter()
+        self._audio_retry_at = 0.0
+        self._audio_retries = 0
         self._build_ui()
         self._rebuild_stem_controls(config.model_stems(self._selected_model()))
         self._init_db()
@@ -510,12 +514,21 @@ class MainWindow(QMainWindow):
             self.player = None
         self.song = song
         self._rebuild_stem_controls(song.stems)
+        self._audio_endpoint_id = default_output_endpoint_id()
+        self._audio_retries = 0
+        self._audio_retry_at = 0.0
         try:
             self.player = Player(song.stereo, song.sr)
             self.player.set_volume(self.volume.value() / 100.0)
-        except Exception as exc:
-            log.exception("audio output failed")
-            self.status.showMessage(f"Audio output failed: {exc}")
+        except Exception:
+            try:
+                refresh_audio_backend()
+                self.player = Player(song.stereo, song.sr)
+                self.player.set_volume(self.volume.value() / 100.0)
+                self._audio_endpoint_id = default_output_endpoint_id()
+            except Exception as exc:
+                log.exception("audio output failed")
+                self.status.showMessage(f"Audio output failed: {exc}")
         self.scope.set_song([config.stem_label(s) for s in song.stems], song.mono, song.sr)
         self.title_label.setText(f"{song.title} [{song.model}]")
         self.setWindowTitle(f"{config.APP_NAME} - {song.title} [{song.model}]")
@@ -623,6 +636,56 @@ class MainWindow(QMainWindow):
         else:
             self.status.showMessage(f"Scan cancelled, but {job.temp_dir} could not be fully removed.")
 
+    # ----- audio output device hot-switching -----------------------------
+
+    def _reopen_audio(self, reason: str = "Audio output switched to new default device.") -> bool:
+        if self.song is None:
+            return False
+        try:
+            if self.player is not None:
+                self.player.reopen(refresh=True)
+            else:
+                refresh_audio_backend()
+                self.player = Player(self.song.stereo, self.song.sr)
+                self.player.set_volume(self.volume.value() / 100.0)
+                self._apply_gains()
+                self.play_btn.setEnabled(True)
+        except Exception as exc:
+            log.warning("audio output reopen failed: %s", exc)
+            self._audio_retries += 1
+            if self._audio_retries <= 3:
+                self._audio_retry_at = time.perf_counter() + 1.5
+                self.status.showMessage("Audio output switching — retrying...")
+            else:
+                self.status.showMessage(f"Audio output failed: {exc}")
+            return False
+        self._audio_retries = 0
+        self._audio_retry_at = 0.0
+        self._audio_endpoint_id = default_output_endpoint_id()
+        self.status.showMessage(reason)
+        return True
+
+    def _check_audio_device(self, now: float) -> None:
+        if self.song is None:
+            return
+        if self._audio_retry_at > 0.0 and now >= self._audio_retry_at:
+            self._audio_retry_at = 0.0
+            self._reopen_audio("Audio output reconnected.")
+            return
+        if now - self._last_device_check < config.AUDIO_DEVICE_POLL_S:
+            return
+        self._last_device_check = now
+        current_id = default_output_endpoint_id()
+        if current_id is not None and self._audio_endpoint_id is not None and current_id != self._audio_endpoint_id:
+            self._audio_endpoint_id = current_id
+            self._audio_retries = 0
+            self._reopen_audio("Audio output switched to new default device.")
+            return
+        if current_id is not None and self._audio_endpoint_id is None:
+            self._audio_endpoint_id = current_id
+        if self.player is not None and not self.player.is_stream_active():
+            self._reopen_audio("Audio output stream reconnected.")
+
     # ----- transport -----------------------------------------------------
 
     def _on_tick(self):
@@ -632,6 +695,7 @@ class MainWindow(QMainWindow):
         job = self.job
         if job is not None:
             self._poll_scan(job)
+        self._check_audio_device(now)
         if self.player is not None:
             pos = self.player.position()
             self.scope.tick(pos, dt)
@@ -652,8 +716,12 @@ class MainWindow(QMainWindow):
 
     def toggle_play(self):
         if self.player is None:
-            self.status.showMessage("Open a song first.")
-            return
+            if self.song is not None:
+                if not self._reopen_audio("Audio output connected."):
+                    return
+            else:
+                self.status.showMessage("Open a song first.")
+                return
         self.player.toggle()
         self._refresh_transport(self.player.position())
 
