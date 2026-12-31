@@ -379,6 +379,8 @@ class StartScreenWidget(QWidget):
         # ---- Left pane: framed responsive grid of square boxes ----
         self.left_pane = QFrame()
         self.left_pane.setObjectName("StartLeftPane")
+        self.left_pane.setMinimumWidth(0)
+        self.left_pane.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.left_pane.setStyleSheet(
             "QFrame#StartLeftPane {"
             "  background-color: #14171c;"
@@ -393,10 +395,13 @@ class StartScreenWidget(QWidget):
         self.grid_scroll = QScrollArea()
         self.grid_scroll.setWidgetResizable(True)
         self.grid_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.grid_scroll.setMinimumWidth(0)
+        self.grid_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.grid_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
         self.grid_scroll.viewport().installEventFilter(self)
 
         self._grid_container = QWidget()
+        self._grid_container.setMinimumWidth(0)
         self._grid_container.setStyleSheet("background: transparent;")
         self._grid_layout = QGridLayout(self._grid_container)
         self._grid_layout.setContentsMargins(10, 10, 10, 10)
@@ -409,8 +414,8 @@ class StartScreenWidget(QWidget):
         # ---- Right pane: framed extensible side panel ----
         self.right_pane = QFrame()
         self.right_pane.setObjectName("StartRightPane")
-        self.right_pane.setMinimumWidth(290)
-        self.right_pane.setMaximumWidth(380)
+        self.right_pane.setMinimumWidth(260)
+        self.right_pane.setMaximumWidth(360)
         self.right_pane.setStyleSheet(
             "QFrame#StartRightPane {"
             "  background-color: #14171c;"
@@ -425,9 +430,12 @@ class StartScreenWidget(QWidget):
         self.side_scroll = QScrollArea()
         self.side_scroll.setWidgetResizable(True)
         self.side_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.side_scroll.setMinimumWidth(0)
+        self.side_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.side_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
 
         self._side_container = QWidget()
+        self._side_container.setMinimumWidth(0)
         self._side_container.setStyleSheet("background: transparent;")
         self._side_layout = QVBoxLayout(self._side_container)
         self._side_layout.setContentsMargins(4, 4, 4, 4)
@@ -452,11 +460,13 @@ class StartScreenWidget(QWidget):
 
         self.sel_summary_label = QLabel("")
         self.sel_summary_label.setWordWrap(True)
+        self.sel_summary_label.setMinimumWidth(0)
         self.sel_summary_label.setStyleSheet("color: #c7d1e0; font-size: 12px;")
         layout.addWidget(self.sel_summary_label)
 
         self.sel_details_label = QLabel("")
         self.sel_details_label.setWordWrap(True)
+        self.sel_details_label.setMinimumWidth(0)
         self.sel_details_label.setStyleSheet("color: #93a0b3; font-size: 11px;")
         layout.addWidget(self.sel_details_label)
 
@@ -645,6 +655,10 @@ class StartScreenWidget(QWidget):
         for idx, tile in enumerate(self._tiles):
             row, col = divmod(idx, cols)
             self._grid_layout.addWidget(tile, row, col, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._relayout_grid(force=True)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

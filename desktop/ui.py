@@ -9,7 +9,7 @@ import time
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QThread, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QSize, QThread, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QStackedWidget,
@@ -273,6 +274,18 @@ class ClickSlider(QSlider):
         super().mousePressEvent(event)
 
 
+class _AdaptiveStackedWidget(QStackedWidget):
+    """QStackedWidget whose size hints follow only the currently visible page."""
+
+    def sizeHint(self) -> QSize:
+        cur = self.currentWidget()
+        return cur.sizeHint() if cur is not None else super().sizeHint()
+
+    def minimumSizeHint(self) -> QSize:
+        cur = self.currentWidget()
+        return cur.minimumSizeHint() if cur is not None else super().minimumSizeHint()
+
+
 class SettingsDialog(QDialog):
     def __init__(self, settings, parent=None):
         super().__init__(parent)
@@ -411,13 +424,17 @@ class MainWindow(QMainWindow):
         self._root_margins = (m.left(), m.top(), m.right(), m.bottom())
 
         self._workspace_page = QWidget()
+        self._workspace_page.setMinimumWidth(0)
         ws_root = QVBoxLayout(self._workspace_page)
         ws_root.setContentsMargins(0, 0, 0, 0)
 
         self._top_panel = QWidget()
+        self._top_panel.setMinimumWidth(0)
         top_root = QVBoxLayout(self._top_panel)
         top_root.setContentsMargins(0, 0, 0, 0)
-        top = QHBoxLayout()
+        top_root.setSpacing(4)
+        top_row1 = QHBoxLayout()
+        top_row2 = QHBoxLayout()
         self.home_btn = self._button("Home", self.show_start_screen)
         self.home_btn.setToolTip("Return to Start Screen (Home)")
         self.projects_btn = self._button("Projects...", self.open_projects)
@@ -431,6 +448,11 @@ class MainWindow(QMainWindow):
         model_label = QLabel("Model:")
         self.model_combo = QComboBox()
         self.model_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.model_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.model_combo.setMinimumContentsLength(8)
+        self.model_combo.setMaximumWidth(280)
         for key, info in config.MODELS.items():
             self.model_combo.addItem(info["label"], key)
         idx = self.model_combo.findData(self.settings["model_name"])
@@ -470,6 +492,9 @@ class MainWindow(QMainWindow):
 
         self.title_label = QLabel("No song loaded")
         self.title_label.setStyleSheet("font-weight: bold;")
+        self.title_label.setMinimumWidth(0)
+        self.title_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.time_label = QLabel("00:00 / 00:00")
         for w in (
             self.home_btn,
@@ -478,6 +503,13 @@ class MainWindow(QMainWindow):
             self.open_btn,
             self.play_btn,
             self.settings_btn,
+        ):
+            top_row1.addWidget(w)
+        top_row1.addWidget(self.title_label, 1)
+        top_row1.addWidget(self.time_label)
+        top_root.addLayout(top_row1)
+
+        for w in (
             model_label,
             self.model_combo,
             self.dynamic_check,
@@ -486,15 +518,14 @@ class MainWindow(QMainWindow):
             self.ai_btn,
             self.rescan_btn,
         ):
-            top.addWidget(w)
-        top.addStretch(1)
-        top.addWidget(self.title_label)
-        top.addStretch(1)
-        top.addWidget(self.time_label)
-        top_root.addLayout(top)
+            top_row2.addWidget(w)
+        top_row2.addStretch(1)
+        top_root.addLayout(top_row2)
 
         scan_row = QHBoxLayout()
         self.scan_label = QLabel()
+        self.scan_label.setMinimumWidth(0)
+        self.scan_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.scan_bar = QProgressBar()
         self.scan_bar.setRange(0, 1000)
         self.cancel_btn = self._button("Cancel", self._on_cancel_clicked)
@@ -566,7 +597,7 @@ class MainWindow(QMainWindow):
         self.start_screen.project_deleted.connect(self._on_project_deleted)
         self.start_screen.status_message.connect(lambda msg: self.status.showMessage(msg))
 
-        self._pages = QStackedWidget()
+        self._pages = _AdaptiveStackedWidget()
         self._pages.addWidget(self.start_screen)
         self._pages.addWidget(self._workspace_page)
         self._pages.setCurrentWidget(self.start_screen)
@@ -581,8 +612,16 @@ class MainWindow(QMainWindow):
         settings_form = QFormLayout(settings_body)
         settings_form.setContentsMargins(0, 0, 0, 0)
         settings_form.setSpacing(6)
+        settings_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        settings_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
 
         self._start_model_combo = QComboBox()
+        self._start_model_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self._start_model_combo.setMinimumContentsLength(4)
+        self._start_model_combo.setMinimumWidth(0)
+        self._start_model_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         for key, info in config.MODELS.items():
             self._start_model_combo.addItem(info["label"], key)
         m_idx = self._start_model_combo.findData(self.settings["model_name"])
@@ -597,6 +636,12 @@ class MainWindow(QMainWindow):
         settings_form.addRow("", self._start_dynamic_check)
 
         self._start_quality_combo = QComboBox()
+        self._start_quality_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self._start_quality_combo.setMinimumContentsLength(4)
+        self._start_quality_combo.setMinimumWidth(0)
+        self._start_quality_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         for key, label in config.GRAPHICS_QUALITY_CHOICES:
             self._start_quality_combo.addItem(label, key)
         q_idx = self._start_quality_combo.findData(
@@ -631,6 +676,8 @@ class MainWindow(QMainWindow):
             "Ctrl+N: New project  |  Ctrl+P: Projects  |  Ctrl+K: AI Director"
         )
         hint_label.setWordWrap(True)
+        hint_label.setMinimumWidth(0)
+        hint_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         hint_label.setStyleSheet("color: #8b96a8; font-size: 11px; padding-top: 4px;")
         tools_layout.addWidget(hint_label)
         self.start_screen.add_side_section("tools", "Tools & Quick Actions", tools_body)
@@ -689,10 +736,12 @@ class MainWindow(QMainWindow):
         )
         self.start_screen.refresh()
         self._pages.setCurrentWidget(self.start_screen)
+        self._pages.updateGeometry()
 
     def show_workspace(self) -> None:
         if hasattr(self, "_pages"):
             self._pages.setCurrentWidget(self._workspace_page)
+            self._pages.updateGeometry()
 
     def _rebuild_stem_controls(self, stem_names):
         while self._stem_grid.count():
@@ -790,8 +839,12 @@ class MainWindow(QMainWindow):
 
     def toggle_fullscreen(self):
         if self.isFullScreen():
-            self.showNormal()
+            if getattr(self, "_was_maximized_before_fullscreen", False):
+                self.showMaximized()
+            else:
+                self.showNormal()
         else:
+            self._was_maximized_before_fullscreen = self.isMaximized()
             self.showFullScreen()
 
     def changeEvent(self, event):

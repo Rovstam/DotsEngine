@@ -64,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
 
     app = QApplication(sys.argv)
     window = MainWindow(initial_model=args.model)
-    window.show()
+    window.showMaximized()
     if args.song:
         window.open_path(args.song)
     return app.exec()

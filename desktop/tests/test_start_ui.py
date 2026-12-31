@@ -309,6 +309,71 @@ class TestMainWindowStartScreenIntegration(unittest.TestCase):
             win.close()
             win.deleteLater()
 
+    def test_main_opens_maximized_and_fullscreen_restores_maximized(self):
+        import main as app_main
+
+        fake_app = mock.Mock()
+        fake_app.exec.return_value = 0
+        fake_win = mock.Mock()
+        with (
+            mock.patch.object(app_main, "setup_logging"),
+            mock.patch("PySide6.QtWidgets.QApplication", return_value=fake_app),
+            mock.patch("ui.MainWindow", return_value=fake_win),
+        ):
+            rc = app_main.main([])
+        self.assertEqual(rc, 0)
+        fake_win.showMaximized.assert_called_once()
+        fake_win.show.assert_not_called()
+        fake_win.showFullScreen.assert_not_called()
+
+        win = self._make_window()
+        try:
+            with (
+                mock.patch.object(win, "isFullScreen", side_effect=[False, True]),
+                mock.patch.object(win, "isMaximized", return_value=True),
+                mock.patch.object(win, "showFullScreen") as mock_fs,
+                mock.patch.object(win, "showMaximized") as mock_max,
+                mock.patch.object(win, "showNormal") as mock_norm,
+            ):
+                win.toggle_fullscreen()
+                mock_fs.assert_called_once()
+                win.toggle_fullscreen()
+                mock_max.assert_called_once()
+                mock_norm.assert_not_called()
+        finally:
+            win.close()
+            win.deleteLater()
+
+    def test_start_screen_and_workspace_do_not_overflow_after_opening_project(self):
+        win = self._make_window()
+        try:
+            for i in range(6):
+                self.store.create_project(f"Project {i} With A Long Title")
+            active = self.store.create_project("Salvation Extended Mix Project")
+
+            win.resize(1280, 720)
+            win.show()
+            self.app.processEvents()
+
+            win.load_project(active)
+            self.app.processEvents()
+            self.assertLessEqual(win._workspace_page.minimumSizeHint().width(), 1280)
+
+            win.show_start_screen()
+            self.app.processEvents()
+            self.assertLessEqual(win.minimumSizeHint().width(), 1280)
+            left_rect = win.start_screen.left_pane.geometry()
+            right_rect = win.start_screen.right_pane.geometry()
+            self.assertLess(left_rect.right(), right_rect.left())
+            self.assertLessEqual(right_rect.right(), win.width())
+            self.assertLessEqual(
+                win.start_screen._side_container.minimumSizeHint().width(),
+                right_rect.width(),
+            )
+        finally:
+            win.close()
+            win.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()
