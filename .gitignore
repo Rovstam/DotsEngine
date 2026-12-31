@@ -3,6 +3,7 @@
 *.zip
 *.ink
 *.lnk
+tags.json
 __pycache__/
 *.pyc
 .pytest_cache/
