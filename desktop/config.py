@@ -1,4 +1,4 @@
-"""All tunables for the DotsEngine desktop app (DeFormer default + optional Demucs backend)."""
+"""All tunables for the DotsEngine desktop app (Demucs fast CPU default + optional DeFormer)."""
 from __future__ import annotations
 
 import os
@@ -39,6 +39,8 @@ STEM_NAMES = DEFORMER_STEMS
 
 STEM_LABELS = {
     "drums": "Drums",
+    "drums_low": "Drums Low",
+    "drums_high": "Drums High",
     "bass": "Bass",
     "vocals": "Vocals",
     "piano": "Piano",
@@ -51,43 +53,34 @@ STEM_LABELS = {
     "sfx": "SFX",
     "strings": "Strings",
     "other": "Other",
+    "other_harm": "Other Harm",
+    "other_perc": "Other Perc",
     "guitar": "Guitar",
 }
+
+_STEM_SUFFIX_LABELS = (
+    ("_left", "L"),
+    ("_center", "C"),
+    ("_right", "R"),
+    ("_harm", "Harm"),
+    ("_perc", "Perc"),
+    ("_low", "Low"),
+    ("_high", "High"),
+)
 
 META_FILE = "meta.json"
 TEMP_PREFIX = ".tmp-"
 FLAC_SUBTYPE = "PCM_24"
 AUDIO_FILTER = "Audio files (*.mp3 *.wav *.flac *.ogg *.aif *.aiff);;All files (*.*)"
 
-# Supported models & separation backends (DeFormer default, Demucs optional fast CPU fallback)
+# Supported models & separation backends (Demucs fast CPU default, DeFormer optional)
 MODELS: dict[str, dict] = {
-    "deformer_s": {
-        "label": "DeFormer-S (12 stems, default)",
-        "backend": "deformer",
-        "stems": DEFORMER_STEMS,
-        "checkpoint": "deformer_s.pt",
-        "estimate_factor": 22.0,
-    },
-    "deformer_m": {
-        "label": "DeFormer-M (12 stems, higher quality)",
-        "backend": "deformer",
-        "stems": DEFORMER_STEMS,
-        "checkpoint": "deformer_m.pt",
-        "estimate_factor": 65.0,
-    },
-    "deformer_paper": {
-        "label": "DeFormer Paper (12 stems)",
-        "backend": "deformer",
-        "stems": DEFORMER_STEMS,
-        "checkpoint": "deformer_paper.pt",
-        "estimate_factor": 65.0,
-    },
-    "deformer_paper_adv": {
-        "label": "DeFormer Paper Adv (12 stems)",
-        "backend": "deformer",
-        "stems": DEFORMER_STEMS,
-        "checkpoint": "deformer_paper_adv.pt",
-        "estimate_factor": 65.0,
+    "htdemucs_6s": {
+        "label": "Demucs htdemucs_6s (6 stems, fast CPU, default)",
+        "backend": "demucs",
+        "stems": DEMUCS_6_STEMS,
+        "checkpoint": None,
+        "estimate_factor": 1.2,
     },
     "htdemucs": {
         "label": "Demucs htdemucs (4 stems, fast CPU)",
@@ -96,12 +89,33 @@ MODELS: dict[str, dict] = {
         "checkpoint": None,
         "estimate_factor": 1.3,
     },
-    "htdemucs_6s": {
-        "label": "Demucs htdemucs_6s (6 stems, fast CPU)",
-        "backend": "demucs",
-        "stems": DEMUCS_6_STEMS,
-        "checkpoint": None,
-        "estimate_factor": 1.2,
+    "deformer_s": {
+        "label": "DeFormer-S (12 stems, slow on CPU)",
+        "backend": "deformer",
+        "stems": DEFORMER_STEMS,
+        "checkpoint": "deformer_s.pt",
+        "estimate_factor": 22.0,
+    },
+    "deformer_m": {
+        "label": "DeFormer-M (12 stems, very slow on CPU)",
+        "backend": "deformer",
+        "stems": DEFORMER_STEMS,
+        "checkpoint": "deformer_m.pt",
+        "estimate_factor": 65.0,
+    },
+    "deformer_paper": {
+        "label": "DeFormer Paper (12 stems, very slow on CPU)",
+        "backend": "deformer",
+        "stems": DEFORMER_STEMS,
+        "checkpoint": "deformer_paper.pt",
+        "estimate_factor": 65.0,
+    },
+    "deformer_paper_adv": {
+        "label": "DeFormer Paper Adv (12 stems, very slow on CPU)",
+        "backend": "deformer",
+        "stems": DEFORMER_STEMS,
+        "checkpoint": "deformer_paper_adv.pt",
+        "estimate_factor": 65.0,
     },
 }
 MODEL_CHECKPOINTS = {
@@ -110,9 +124,21 @@ MODEL_CHECKPOINTS = {
     if info["backend"] == "deformer"
 }
 MODEL_NAME = (
-    os.environ.get("DOTSENGINE_MODEL") or os.environ.get("DEFORMER_MODEL") or "deformer_s"
-).strip() or "deformer_s"
+    os.environ.get("DOTSENGINE_MODEL") or os.environ.get("DEFORMER_MODEL") or "htdemucs_6s"
+).strip() or "htdemucs_6s"
 DEMUCS_PROVIDER = (os.environ.get("DEMUCS_PROVIDER") or "cpu").strip() or "cpu"
+
+# Dynamic Stems DSP post-processing
+DYNAMIC_STEMS_DEFAULT = True
+DYNAMIC_MAX_STEMS = 12
+DYNAMIC_MIN_RMS = 0.004          # ~ -48 dBFS absolute floor
+DYNAMIC_REL_RATIO = 0.04         # ~ -28 dB relative to full mix RMS
+DYNAMIC_SPLIT_MIN_RATIO = 0.15   # sub-stem must be >= 15% of parent RMS to keep split
+DYNAMIC_DRUMS_CROSSOVER_HZ = 180.0
+DYNAMIC_STEREO_SIDE_RATIO = 0.25 # side/mid RMS ratio needed to attempt stereo L/C/R split
+DYNAMIC_STFT_NFFT = 2048
+DYNAMIC_STFT_HOP = 512
+DYNAMIC_HPSS_KERNEL = 17
 
 DEFORMER_REPO_URL = "https://github.com/facebookresearch/DeFormer"
 DEFORMER_HF_BASE_URL = "https://huggingface.co/facebook/DeFormer/resolve/main"
@@ -160,7 +186,13 @@ def model_estimate_factor(model_name: str | None = None) -> float:
 
 def stem_label(name: str) -> str:
     """Return the human-readable display label for a stem name."""
-    return STEM_LABELS.get(name, name)
+    if name in STEM_LABELS:
+        return STEM_LABELS[name]
+    for suffix, label_suffix in _STEM_SUFFIX_LABELS:
+        if name.endswith(suffix) and len(name) > len(suffix):
+            base = name[: -len(suffix)]
+            return f"{stem_label(base)} {label_suffix}"
+    return name
 
 
 def resolve_checkpoint(model_name: str | None = None) -> str:
