@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 import cache
 import config
 import db
+import dynamic
 import scan
 from player import Player, default_output_endpoint_id, refresh_audio_backend
 from scope import ScopeGrid
@@ -63,6 +64,7 @@ DEFAULT_SETTINGS = {
     "scope_line_colors": config.SCOPE_COLORS_DEFAULT,
     "deformer_overlap": config.SCAN_OVERLAP,
     "scan_threads": config.SCAN_THREADS,
+    "dynamic_stems": config.DYNAMIC_STEMS_DEFAULT,
 }
 
 
@@ -98,6 +100,7 @@ def load_settings() -> dict:
                 max(int(raw.get("scan_threads", DEFAULT_SETTINGS["scan_threads"])), config.SCAN_THREADS_MIN),
                 config.SCAN_THREADS_MAX,
             ),
+            "dynamic_stems": bool(raw.get("dynamic_stems", DEFAULT_SETTINGS["dynamic_stems"])),
         }
     except (TypeError, ValueError, AttributeError):
         log.exception("settings file has invalid values, using defaults: %s", config.SETTINGS_PATH)
@@ -136,6 +139,24 @@ class LoadThread(QThread):
             self.result.emit(("error", traceback.format_exc()))
 
 
+class DynamicThread(QThread):
+    """Runs Dynamic Stems DSP post-processing off the UI thread."""
+
+    result = Signal(object)
+
+    def __init__(self, raw_song: cache.Song, preserve_transport: bool = False):
+        super().__init__()
+        self.raw_song = raw_song
+        self.preserve_transport = preserve_transport
+
+    def run(self):
+        try:
+            res = dynamic.build_dynamic_stems(self.raw_song)
+            self.result.emit(("ok", res, self.preserve_transport))
+        except Exception:
+            self.result.emit(("error", traceback.format_exc(), self.preserve_transport))
+
+
 class ClickSlider(QSlider):
     """Horizontal slider that jumps to the clicked position."""
 
@@ -156,6 +177,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Settings")
         self._model_name = settings.get("model_name", config.MODEL_NAME)
+        self._dynamic_stems = bool(settings.get("dynamic_stems", config.DYNAMIC_STEMS_DEFAULT))
         form = QFormLayout(self)
         self.columns = QSpinBox()
         self.columns.setRange(config.SCOPE_COLUMNS_MIN, config.SCOPE_COLUMNS_MAX)
@@ -202,6 +224,7 @@ class SettingsDialog(QDialog):
             "scope_line_colors": self.colors.isChecked(),
             "deformer_overlap": float(self.overlap.currentData()),
             "scan_threads": self.threads.value(),
+            "dynamic_stems": self._dynamic_stems,
         }
 
 
@@ -216,6 +239,9 @@ class MainWindow(QMainWindow):
             config.model_info(initial_model)
             self.settings["model_name"] = initial_model
         self.song = None
+        self._raw_song = None
+        self._dynamic_result = None
+        self._dynamic_worker = None
         self.player = None
         self.job = None
         self._loader = None
@@ -270,6 +296,14 @@ class MainWindow(QMainWindow):
             self.model_combo.setCurrentIndex(idx)
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
 
+        self.dynamic_check = QCheckBox("Dynamic stems")
+        self.dynamic_check.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.dynamic_check.setChecked(bool(self.settings["dynamic_stems"]))
+        self.dynamic_check.setToolTip(
+            "Auto-prune silent stems and split active stems (Drums Low/High, Other Harm/Perc, stereo L/C/R) without re-running separation."
+        )
+        self.dynamic_check.toggled.connect(self._on_dynamic_toggled)
+
         self.rescan_btn = self._button("Scan with model", self.rescan_current)
         self.rescan_btn.setVisible(False)
         self.rescan_btn.setEnabled(False)
@@ -277,7 +311,15 @@ class MainWindow(QMainWindow):
         self.title_label = QLabel("No song loaded")
         self.title_label.setStyleSheet("font-weight: bold;")
         self.time_label = QLabel("00:00 / 00:00")
-        for w in (self.open_btn, self.play_btn, self.settings_btn, model_label, self.model_combo, self.rescan_btn):
+        for w in (
+            self.open_btn,
+            self.play_btn,
+            self.settings_btn,
+            model_label,
+            self.model_combo,
+            self.dynamic_check,
+            self.rescan_btn,
+        ):
             top.addWidget(w)
         top.addStretch(1)
         top.addWidget(self.title_label)
@@ -387,6 +429,7 @@ class MainWindow(QMainWindow):
     def _sync_model_controls(self):
         busy = self._busy or self.job is not None
         self.model_combo.setEnabled(not busy)
+        self.dynamic_check.setEnabled(not busy)
         selected = self._selected_model()
         needs_rescan = self.song is not None and self.song.model != selected
         self.rescan_btn.setVisible(needs_rescan)
@@ -492,13 +535,26 @@ class MainWindow(QMainWindow):
         self._loader.result.connect(self._on_loaded)
         self._loader.start()
 
+    def _start_dynamic(self, raw_song, preserve_transport: bool = False):
+        self._dynamic_worker = DynamicThread(raw_song, preserve_transport=preserve_transport)
+        self._dynamic_worker.result.connect(self._on_dynamic_done)
+        self._dynamic_worker.start()
+
     def _on_loaded(self, payload):
         kind, data = payload
         if kind == "cached":
-            self._busy = False
-            self._set_song(data)
-            self._sync_model_controls()
-            self.status.showMessage(f"Loaded from cache ({data.model}, no model run): {data.title}")
+            self._raw_song = data
+            self._dynamic_result = None
+            if self.settings.get("dynamic_stems", False):
+                self._busy = True
+                self._sync_model_controls()
+                self.status.showMessage(f"Analyzing dynamic stems for {data.title}...")
+                self._start_dynamic(data, preserve_transport=False)
+            else:
+                self._busy = False
+                self._set_song(data, preserve_transport=False)
+                self._sync_model_controls()
+                self.status.showMessage(f"Loaded from cache ({data.model}, no model run): {data.title}")
         elif kind == "scan":
             path, sha, duration, model_name = data
             self._begin_scan(path, sha, duration, model_name)
@@ -508,10 +564,83 @@ class MainWindow(QMainWindow):
             log.error("could not open file:\n%s", data)
             self.status.showMessage("Could not open file. Details in dotsengine-deformer.log.")
 
-    def _set_song(self, song):
+    def _on_dynamic_toggled(self, enabled: bool):
+        enabled = bool(enabled)
+        self.settings["dynamic_stems"] = enabled
+        try:
+            save_settings(self.settings)
+        except OSError:
+            log.exception("could not save dynamic stems setting")
+        if self._raw_song is None:
+            self.status.showMessage("Dynamic stems enabled." if enabled else "Dynamic stems disabled.")
+            return
+        if self._busy or self.job is not None:
+            return
+        if enabled:
+            if (
+                self._dynamic_result is not None
+                and self._dynamic_result.song.sha == self._raw_song.sha
+                and self._dynamic_result.song.model == self._raw_song.model
+            ):
+                self._set_song(self._dynamic_result.song, preserve_transport=True)
+                self.status.showMessage(self._dynamic_result.summary())
+            else:
+                self._busy = True
+                self._sync_model_controls()
+                self.status.showMessage(f"Analyzing dynamic stems for {self._raw_song.title}...")
+                self._start_dynamic(self._raw_song, preserve_transport=True)
+        else:
+            self._set_song(self._raw_song, preserve_transport=True)
+            self.status.showMessage(
+                f"Showing {len(self._raw_song.stems)} raw stems from {self._raw_song.model}."
+            )
+
+    def _on_dynamic_done(self, payload):
+        kind, data, preserve_transport = payload
+        self._busy = False
+        if kind == "ok":
+            if (
+                self._raw_song is None
+                or data.song.sha != self._raw_song.sha
+                or data.song.model != self._raw_song.model
+            ):
+                self._sync_model_controls()
+                return
+            self._dynamic_result = data
+            if self.settings.get("dynamic_stems", False):
+                self._set_song(data.song, preserve_transport=preserve_transport)
+                self._sync_model_controls()
+                self.status.showMessage(data.summary())
+            else:
+                self._set_song(self._raw_song, preserve_transport=preserve_transport)
+                self._sync_model_controls()
+        else:
+            log.error("dynamic stems analysis failed:\n%s", data)
+            if self._raw_song is not None and (
+                self.song is None
+                or self.song.sha != self._raw_song.sha
+                or self.song.model != self._raw_song.model
+            ):
+                self._set_song(self._raw_song, preserve_transport=False)
+            self._sync_model_controls()
+            self.status.showMessage(
+                "Dynamic stems analysis failed; showing raw stems. Details in dotsengine-deformer.log."
+            )
+
+    def _set_song(self, song, *, preserve_transport: bool = False):
+        prev_pos = self.player.position() if (preserve_transport and self.player is not None) else 0
+        was_playing = bool(self.player.playing) if (preserve_transport and self.player is not None) else False
         if self.player is not None:
             self.player.close()
             self.player = None
+        is_dynamic_song = self._dynamic_result is not None and song is self._dynamic_result.song
+        if not is_dynamic_song:
+            self._raw_song = song
+            if self._dynamic_result is not None and (
+                self._dynamic_result.song.sha != song.sha
+                or self._dynamic_result.song.model != song.model
+            ):
+                self._dynamic_result = None
         self.song = song
         self._rebuild_stem_controls(song.stems)
         self._audio_endpoint_id = default_output_endpoint_id()
@@ -530,12 +659,20 @@ class MainWindow(QMainWindow):
                 log.exception("audio output failed")
                 self.status.showMessage(f"Audio output failed: {exc}")
         self.scope.set_song([config.stem_label(s) for s in song.stems], song.mono, song.sr)
-        self.title_label.setText(f"{song.title} [{song.model}]")
-        self.setWindowTitle(f"{config.APP_NAME} - {song.title} [{song.model}]")
+        tag = f"{song.model} / {len(song.stems)} dynamic" if is_dynamic_song else song.model
+        self.title_label.setText(f"{song.title} [{tag}]")
+        self.setWindowTitle(f"{config.APP_NAME} - {song.title} [{tag}]")
         self.play_btn.setEnabled(self.player is not None)
-        self.seek.setValue(0)
         self._apply_gains()
-        self._refresh_transport(0)
+        if preserve_transport and self.player is not None:
+            target_pos = min(max(0, prev_pos), self.player.length)
+            self.player.seek(target_pos)
+            if was_playing:
+                self.player.play()
+            self._refresh_transport(target_pos)
+        else:
+            self.seek.setValue(0)
+            self._refresh_transport(0)
         self._sync_model_controls()
 
     # ----- scanning ------------------------------------------------------
@@ -829,6 +966,12 @@ class MainWindow(QMainWindow):
             if not self._loader.wait(30000):
                 log.warning("close postponed: the loader is still hashing %s", self._loader.path)
                 self.status.showMessage("Still loading the file; close again when it finishes.")
+                event.ignore()
+                return
+        if self._dynamic_worker is not None and self._dynamic_worker.isRunning():
+            if not self._dynamic_worker.wait(30000):
+                log.warning("close postponed: dynamic stems analysis is still running")
+                self.status.showMessage("Still analyzing dynamic stems; close again when it finishes.")
                 event.ignore()
                 return
         if self.player is not None:
