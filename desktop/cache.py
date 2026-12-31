@@ -82,7 +82,13 @@ def quarantine_incomplete(sha: str, model: str | None = None) -> Path | None:
     return target
 
 
-def publish(temp_dir: str | os.PathLike, sha: str, model: str | None = None) -> Path:
+def publish(
+    temp_dir: str | os.PathLike,
+    sha: str,
+    model: str | None = None,
+    *,
+    replace_existing: bool = False,
+) -> Path:
     stems = config.model_stems(model)
     temp = Path(temp_dir)
     expected = [config.META_FILE, *(f"{name}.flac" for name in stems)]
@@ -94,7 +100,18 @@ def publish(temp_dir: str | os.PathLike, sha: str, model: str | None = None) -> 
 
     final = cache_dir(sha, model)
     if is_complete(sha, model):
-        raise FileExistsError(f"cache folder already exists: {final}")
+        if not replace_existing:
+            raise FileExistsError(f"cache folder already exists: {final}")
+        backup = final.parent / f"{config.TEMP_PREFIX}old-{sha[:16]}-{uuid.uuid4().hex[:8]}"
+        os.replace(final, backup)
+        try:
+            os.replace(temp, final)
+        except Exception:
+            os.replace(backup, final)
+            raise
+        discard_temp(backup)
+        return final
+
     if final.exists():
         quarantine_incomplete(sha, model)
 

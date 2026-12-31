@@ -1,6 +1,7 @@
 """Fast, pure-NumPy, additive Dynamic Stems DSP engine."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -8,6 +9,10 @@ from numpy.lib.stride_tricks import sliding_window_view
 
 import cache
 import config
+
+
+class DynamicCancelled(Exception):
+    """Raised when dynamic stem generation is cooperatively cancelled."""
 
 
 @dataclass
@@ -72,6 +77,8 @@ def _stft_apply_masks(
     hop: int | None = None,
     chunk_frames: int = 256,
     halo_frames: int = 0,
+    on_progress: Callable[[float], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> list[np.ndarray]:
     """Apply complementary STFT masks to stereo audio with exact WOLA normalization.
 
@@ -104,6 +111,8 @@ def _stft_apply_masks(
     norm = np.zeros(padded_len, dtype=np.float32)
 
     for start in range(0, n_frames, chunk_frames):
+        if cancel_check is not None and cancel_check():
+            raise DynamicCancelled()
         end = min(n_frames, start + chunk_frames)
         core_len = end - start
         ext_start = max(0, start - halo_frames)
@@ -133,6 +142,8 @@ def _stft_apply_masks(
             _overlap_add_into(outputs[i], y, out_sample_start, hop, n_fft)
 
         _overlap_add_into(norm, np.broadcast_to(win_sq, (core_len, n_fft)), out_sample_start, hop, n_fft)
+        if on_progress is not None:
+            on_progress(end / n_frames)
 
     inv_norm = (1.0 / np.maximum(norm[left_pad : left_pad + n_samples], 1e-8))[:, None]
     result = []
@@ -147,7 +158,12 @@ def _split_drums_low_high(
     stereo: np.ndarray,
     sr: int,
     min_ratio: float,
+    *,
+    on_progress: Callable[[float], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> list[tuple[str, np.ndarray]] | None:
+    if cancel_check is not None and cancel_check():
+        raise DynamicCancelled()
     parent_rms = _rms(stereo)
     if parent_rms <= 0.0:
         return None
@@ -171,7 +187,16 @@ def _split_drums_low_high(
             np.broadcast_to(m_high, (core_len, m_high.shape[0])),
         )
 
-    low, high = _stft_apply_masks(stereo, mask_fn, 2, n_fft=n_fft, chunk_frames=512, halo_frames=0)
+    low, high = _stft_apply_masks(
+        stereo,
+        mask_fn,
+        2,
+        n_fft=n_fft,
+        chunk_frames=512,
+        halo_frames=0,
+        on_progress=on_progress,
+        cancel_check=cancel_check,
+    )
     if _rms(low) < min_ratio * parent_rms or _rms(high) < min_ratio * parent_rms:
         return None
     return [("drums_low", low), ("drums_high", high)]
@@ -182,8 +207,13 @@ def _split_hpss(
     sr: int,
     base_name: str,
     min_ratio: float,
+    *,
+    on_progress: Callable[[float], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> list[tuple[str, np.ndarray]] | None:
     del sr
+    if cancel_check is not None and cancel_check():
+        raise DynamicCancelled()
     parent_rms = _rms(stereo)
     if parent_rms <= 0.0:
         return None
@@ -222,7 +252,15 @@ def _split_hpss(
         m_perc = (1.0 - m_harm).astype(np.float32, copy=False)
         return (m_harm, m_perc)
 
-    harm, perc = _stft_apply_masks(stereo, mask_fn, 2, chunk_frames=256, halo_frames=half)
+    harm, perc = _stft_apply_masks(
+        stereo,
+        mask_fn,
+        2,
+        chunk_frames=256,
+        halo_frames=half,
+        on_progress=on_progress,
+        cancel_check=cancel_check,
+    )
     if _rms(harm) < min_ratio * parent_rms or _rms(perc) < min_ratio * parent_rms:
         return None
     return [(f"{base_name}_harm", harm), (f"{base_name}_perc", perc)]
@@ -234,8 +272,13 @@ def _split_stereo_pan(
     base_name: str,
     min_ratio: float,
     side_ratio: float,
+    *,
+    on_progress: Callable[[float], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> list[tuple[str, np.ndarray]] | None:
     del sr
+    if cancel_check is not None and cancel_check():
+        raise DynamicCancelled()
     parent_rms = _rms(stereo)
     if parent_rms <= 0.0:
         return None
@@ -254,7 +297,15 @@ def _split_stereo_pan(
         m_center = (1.0 - m_left - m_right).astype(np.float32, copy=False)
         return (m_left, m_center, m_right)
 
-    left, center, right = _stft_apply_masks(stereo, mask_fn, 3, chunk_frames=512, halo_frames=0)
+    left, center, right = _stft_apply_masks(
+        stereo,
+        mask_fn,
+        3,
+        chunk_frames=512,
+        halo_frames=0,
+        on_progress=on_progress,
+        cancel_check=cancel_check,
+    )
     candidates = [
         (f"{base_name}_left", left),
         (f"{base_name}_center", center),
@@ -292,15 +343,27 @@ def build_dynamic_stems(
     song: cache.Song,
     *,
     max_stems: int | None = None,
+    on_progress: Callable[[float, str], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> DynamicResult:
     """Prune silent stems and adaptively sub-split active stems within max_stems.
 
     Guaranteed additive: summing all resulting stems reconstructs the kept stems'
     sum to within float32 rounding error (atol < 1e-4).
     """
+    def _emit(frac: float, stage: str) -> None:
+        if on_progress is not None:
+            on_progress(min(max(float(frac), 0.0), 1.0), stage)
+
+    def _check_cancel() -> None:
+        if cancel_check is not None and cancel_check():
+            raise DynamicCancelled()
+
     max_stems = int(config.DYNAMIC_MAX_STEMS if max_stems is None else max_stems)
     min_ratio = float(config.DYNAMIC_SPLIT_MIN_RATIO)
     side_ratio = float(config.DYNAMIC_STEREO_SIDE_RATIO)
+
+    _emit(0.02, "Checking silent stems...")
 
     # Step 1: Auto-prune silent stems
     if song.stereo:
@@ -325,6 +388,8 @@ def build_dynamic_stems(
         kept = list(zip(song.stems, song.stereo))
         pruned = []
 
+    _check_cancel()
+
     # Step 2: Adaptive sub-splitting within slot budget
     slots_left = max(0, max_stems - len(kept))
     expanded: dict[str, list[str]] = {}
@@ -336,11 +401,28 @@ def build_dynamic_stems(
                 return arr
         return None
 
+    stage_units: dict[str, int] = {}
+    unit_cursor = 0
+    for candidate, weight in (("drums", 1), ("other", 2), ("guitar", 1), ("piano", 1)):
+        if lookup(candidate) is not None:
+            stage_units[candidate] = unit_cursor
+            unit_cursor += weight
+    total_units = max(1, unit_cursor)
+
+    def _stage_progress(unit_idx: int, label: str) -> Callable[[float], None]:
+        return lambda p, u0=unit_idx, stage=label: _emit(0.05 + 0.91 * (u0 + p) / total_units, stage)
+
     # 1. drums -> drums_low / drums_high (+1 slot)
     if slots_left >= 1:
         drums_audio = lookup("drums")
         if drums_audio is not None:
-            parts = _split_drums_low_high(drums_audio, song.sr, min_ratio)
+            parts = _split_drums_low_high(
+                drums_audio,
+                song.sr,
+                min_ratio,
+                on_progress=_stage_progress(stage_units["drums"], "Splitting Drums (Low / High)..."),
+                cancel_check=cancel_check,
+            )
             if parts is not None and len(parts) - 1 <= slots_left:
                 _replace_stem_inplace(entries, "drums", parts)
                 expanded["drums"] = [p[0] for p in parts]
@@ -350,7 +432,15 @@ def build_dynamic_stems(
     if slots_left >= 1:
         other_audio = lookup("other")
         if other_audio is not None:
-            other_hpss = _split_hpss(other_audio, song.sr, "other", min_ratio)
+            other_unit = stage_units["other"]
+            other_hpss = _split_hpss(
+                other_audio,
+                song.sr,
+                "other",
+                min_ratio,
+                on_progress=_stage_progress(other_unit, "Splitting Other (Harm / Perc)..."),
+                cancel_check=cancel_check,
+            )
             if other_hpss is not None and len(other_hpss) - 1 <= slots_left:
                 _replace_stem_inplace(entries, "other", other_hpss)
                 expanded["other"] = [p[0] for p in other_hpss]
@@ -358,7 +448,15 @@ def build_dynamic_stems(
 
                 if slots_left >= 1:
                     harm_name, harm_audio = other_hpss[0]
-                    harm_pan = _split_stereo_pan(harm_audio, song.sr, harm_name, min_ratio, side_ratio)
+                    harm_pan = _split_stereo_pan(
+                        harm_audio,
+                        song.sr,
+                        harm_name,
+                        min_ratio,
+                        side_ratio,
+                        on_progress=_stage_progress(other_unit + 1, "Splitting Other Harm (L / C / R)..."),
+                        cancel_check=cancel_check,
+                    )
                     if harm_pan is not None and len(harm_pan) - 1 <= slots_left:
                         _replace_stem_inplace(entries, harm_name, harm_pan)
                         new_other = []
@@ -370,7 +468,15 @@ def build_dynamic_stems(
                         expanded["other"] = new_other
                         slots_left -= len(harm_pan) - 1
             else:
-                other_pan = _split_stereo_pan(other_audio, song.sr, "other", min_ratio, side_ratio)
+                other_pan = _split_stereo_pan(
+                    other_audio,
+                    song.sr,
+                    "other",
+                    min_ratio,
+                    side_ratio,
+                    on_progress=_stage_progress(other_unit + 1, "Splitting Other (L / C / R)..."),
+                    cancel_check=cancel_check,
+                )
                 if other_pan is not None and len(other_pan) - 1 <= slots_left:
                     _replace_stem_inplace(entries, "other", other_pan)
                     expanded["other"] = [p[0] for p in other_pan]
@@ -380,7 +486,15 @@ def build_dynamic_stems(
     if slots_left >= 1:
         guitar_audio = lookup("guitar")
         if guitar_audio is not None:
-            parts = _split_stereo_pan(guitar_audio, song.sr, "guitar", min_ratio, side_ratio)
+            parts = _split_stereo_pan(
+                guitar_audio,
+                song.sr,
+                "guitar",
+                min_ratio,
+                side_ratio,
+                on_progress=_stage_progress(stage_units["guitar"], "Splitting Guitar (L / C / R)..."),
+                cancel_check=cancel_check,
+            )
             if parts is not None and len(parts) - 1 <= slots_left:
                 _replace_stem_inplace(entries, "guitar", parts)
                 expanded["guitar"] = [p[0] for p in parts]
@@ -390,12 +504,21 @@ def build_dynamic_stems(
     if slots_left >= 1:
         piano_audio = lookup("piano")
         if piano_audio is not None:
-            parts = _split_stereo_pan(piano_audio, song.sr, "piano", min_ratio, side_ratio)
+            parts = _split_stereo_pan(
+                piano_audio,
+                song.sr,
+                "piano",
+                min_ratio,
+                side_ratio,
+                on_progress=_stage_progress(stage_units["piano"], "Splitting Piano (L / C / R)..."),
+                cancel_check=cancel_check,
+            )
             if parts is not None and len(parts) - 1 <= slots_left:
                 _replace_stem_inplace(entries, "piano", parts)
                 expanded["piano"] = [p[0] for p in parts]
                 slots_left -= len(parts) - 1
 
+    _emit(0.98, "Finalizing dynamic stems...")
     stems = tuple(name for name, _ in entries)
     stereo_out = [np.ascontiguousarray(arr, dtype=np.float32) for _, arr in entries]
     mono_out = [np.ascontiguousarray(arr.mean(axis=1, dtype=np.float32), dtype=np.float32) for arr in stereo_out]
@@ -411,4 +534,5 @@ def build_dynamic_stems(
         model=song.model,
         stems=stems,
     )
+    _emit(1.0, "Done")
     return DynamicResult(song=new_song, pruned=pruned, expanded=expanded)
