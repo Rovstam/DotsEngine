@@ -52,11 +52,21 @@ def cache_dir(sha: str, model: str | None = None) -> Path:
 def is_complete(sha: str, model: str | None = None) -> bool:
     stems = config.model_stems(model)
     folder = cache_dir(sha, model)
-    return (
-        folder.is_dir()
-        and (folder / config.META_FILE).is_file()
-        and all((folder / f"{name}.flac").is_file() for name in stems)
-    )
+    meta_path = folder / config.META_FILE
+    if not folder.is_dir() or not meta_path.is_file():
+        return False
+    try:
+        with open(meta_path, encoding="utf-8") as f:
+            meta = json.load(f)
+        if not isinstance(meta, dict):
+            return False
+        for name in stems:
+            stem_path = folder / f"{name}.flac"
+            if not stem_path.is_file() or stem_path.stat().st_size <= 0:
+                return False
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
 
 
 def new_temp_dir(sha: str, model: str | None = None) -> Path:

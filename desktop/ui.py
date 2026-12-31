@@ -167,10 +167,21 @@ class LoadThread(QThread):
                 sha = self.sha
             if cache.is_complete(sha, model=self.model_name):
                 self.progress.emit(f"Loading cached {self.model_name} stems for {name}...")
-                self.result.emit(("cached", cache.load_song(sha, self.path, model=self.model_name)))
-            else:
-                self.progress.emit(f"Reading audio duration for {name}...")
-                self.result.emit(("scan", (self.path, sha, cache.source_duration(self.path), self.model_name)))
+                try:
+                    song = cache.load_song(sha, self.path, model=self.model_name)
+                except Exception:
+                    log.warning(
+                        "failed to load cached %s stems for %s; quarantining and rescanning",
+                        self.model_name,
+                        sha,
+                        exc_info=True,
+                    )
+                    cache.quarantine_incomplete(sha, model=self.model_name)
+                else:
+                    self.result.emit(("cached", song))
+                    return
+            self.progress.emit(f"Reading audio duration for {name}...")
+            self.result.emit(("scan", (self.path, sha, cache.source_duration(self.path), self.model_name)))
         except Exception:
             self.result.emit(("error", traceback.format_exc()))
 

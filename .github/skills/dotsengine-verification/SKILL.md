@@ -10,7 +10,7 @@ Honesty first: never claim a feature, audio quality result, CPU timing, or live 
 ## 1. Headless tests agents may run
 Agents **may** run the repo's headless unit tests (they use mocked backends/audio or a fake separator and require no model weights):
 
-- **`desktop/` (24 tests, PySide6 offscreen):**
+- **`desktop/` (106 tests, PySide6 offscreen):**
   ```powershell
   $env:QT_QPA_PLATFORM="offscreen"; desktop\.venv\Scripts\python.exe -m unittest discover -s desktop/tests -v
   ```

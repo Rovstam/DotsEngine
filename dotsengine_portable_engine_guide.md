@@ -10,7 +10,7 @@ Welcome to **DotsEngine**, a portable engine that listens to a song, discovers t
 >
 > **Build location (2026-11-03):** the browser builds now live in `Dump/Browser stuff/`: `Dotsengine.html` (Cast, with `dotsengine-engine.js` and `dotsengine-app.js`) and `dotsengine_old.html` (the earlier single-file Band build). Root-path references in Sections 1 to 23 describe the earlier layout. Do not recreate or move these files without the owner.
 >
-> **Desktop apps (2026-12-30):** `desktop/` is now active with DeFormer (12-stem default `deformer_s`) and optional selectable Demucs (`htdemucs` / `htdemucs_6s`) fallback. `any-instrument/` (text-queried; Phase 1 provider/cache/job/CLI implemented, not run; no UI, skill `dotsengine-any-instrument`) and archived `Dump/4 stem separation Hdemucs/` (4-stem app, skill `dotsengine-desktop`, archived) remain separate. Plan and phases: Section 24.
+> **Desktop apps (2026-12-30):** `desktop/` is now active with Demucs `htdemucs_6s` (6-stem fast CPU default), `htdemucs` (4-stem), and optional DeFormer (12-stem). `any-instrument/` (text-queried; Phase 1 provider/cache/job/CLI implemented, not run; no UI, skill `dotsengine-any-instrument`) and archived `Dump/4 stem separation Hdemucs/` (4-stem app, skill `dotsengine-desktop`, archived) remain separate. Plan and phases: Section 24.
 >
 > **Product goal (owner's decision):** DotsEngine is an **engine that can be ported anywhere**. The **browser app is the first host**, not the whole product. The product is a host-independent **analysis core** that turns audio into a stream of per-band numbers ("Frames"), plus thin **adapters** per host. Everything in this guide that is specific to the browser (Web Audio nodes, Canvas, Tailwind) belongs to the browser adapter, not the core.
 >

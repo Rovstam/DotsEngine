@@ -10,3 +10,5 @@ desktop/.venv/
 desktop/DeFormer/
 desktop/checkpoints/
 desktop/dotsengine.log
+Dump/scripts/bench/clip.wav
+Dump/scripts/bench/out/

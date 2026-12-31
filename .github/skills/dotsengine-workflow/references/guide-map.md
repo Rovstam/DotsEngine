@@ -7,7 +7,7 @@ The section map in the entry point is the authoritative section-to-file list. Ty
 | Task type | Read (guide files) |
 | ----- | ----- |
 | Phase D work: Cast, discovery core, entities (current priority) | `guide/06-roadmap.md` (only the Phase D block and the task named), `guide/09-frame-contract.md` (with Entities), `guide/18-handoff.md` (revision note 18.1 only), `guide/19-discovery-vision.md`, `guide/20-sources-providers.md`, `guide/21-discovery-core.md`, `guide/23-owner-decisions.md`; Directives 4, 12, 14. `guide/22-eval-lab-gates.md` only for Lab, metrics or gates. |
-| Active desktop stem player (`desktop/`, DeFormer default + optional Demucs) | `desktop/README.txt`; `desktop/config.py`; skill `dotsengine-desktop` (no web Directives apply). |
+| Active desktop stem player (`desktop/`, Demucs `htdemucs_6s` 6-stem fast CPU default + `htdemucs` + optional DeFormer) | `desktop/README.txt`; `desktop/config.py`; skill `dotsengine-desktop` (no web Directives apply). |
 | Arbitrary instrument isolation (text-queried, active app `any-instrument/`) | `guide/24-desktop-stem-expansion.md`; skill `dotsengine-any-instrument`; `any-instrument/README.md`; `separator/README.md` (Phase 0 measured 2026-11-10); Section 0 for status. |
 | Archived 4-stem app (baseline) | `guide/24-desktop-stem-expansion.md` (baseline, 24.12); code in `Dump/4 stem separation Hdemucs/`. Do not edit without the owner. |
 | Archived browser builds (Cast / Band fallback) | `Dump/Browser stuff/`; guide Sections 19–23 only if inspecting/updating archived web code. Do not edit without the owner. |

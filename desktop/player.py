@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+import threading
 
 import numpy as np
 import sounddevice as sd
@@ -177,7 +178,9 @@ class Player:
         self._gains = [1.0] * len(self._stems)
         self._gain_cur = [1.0] * len(self._stems)
         self._gain_buf = np.zeros(config.AUDIO_BLOCKSIZE, np.float32)
-        self._seek_to = None
+        self._lock = threading.Lock()
+        self._seek_gen = 0
+        self._seek_pending = False
         self._resume_after_reopen = False
         self._tmp = np.zeros((config.AUDIO_BLOCKSIZE, 2), np.float32)
         self.underflows = 0
@@ -208,32 +211,38 @@ class Player:
 
     @property
     def gains(self) -> list[float]:
-        return list(self._gains)
+        with self._lock:
+            return list(self._gains)
 
     @property
     def volume(self) -> float:
-        return float(self._volume)
+        with self._lock:
+            return float(self._volume)
 
     def is_stream_active(self) -> bool:
-        if self._stream is None:
+        with self._lock:
+            stream = self._stream
+        if stream is None:
             return False
         try:
-            return bool(getattr(self._stream, "active", True))
+            return bool(getattr(stream, "active", True))
         except Exception:
             return False
 
     def _callback(self, outdata, frames, time_info, status):
-        if status:
-            self.underflows += 1
         outdata.fill(0.0)
-        seek = self._seek_to
-        if seek is not None:
-            self._seek_to = None
-            self._pos = seek
-            self._ended = False
-        if not self._playing:
-            return
-        pos = self._pos
+        with self._lock:
+            if status:
+                self.underflows += 1
+            if not self._playing:
+                return
+            pos = self._pos
+            gen = self._seek_gen
+            volume = self._volume
+            gains = list(self._gains)
+            gain_cur = list(self._gain_cur)
+            self._seek_pending = False
+
         end = min(pos + frames, self._n)
         n = end - pos
         if n > 0:
@@ -245,90 +254,111 @@ class Player:
             tmp = self._tmp[:n]
             gain_buf = self._gain_buf[:n]
             for i, stem in enumerate(self._stems):
-                target = self._gains[i]
-                current = self._gain_cur[i]
+                target = gains[i]
+                current = gain_cur[i]
                 if current == 0.0 and target == 0.0:
                     continue
                 if current == target:
                     np.multiply(stem[pos:end], current, out=tmp)
                 else:
-                    self._gain_cur[i] = _ramp(gain_buf, current, target, self.sr)
+                    gain_cur[i] = _ramp(gain_buf, current, target, self.sr)
                     np.multiply(stem[pos:end], gain_buf[:, np.newaxis], out=tmp)
                 np.add(out, tmp, out=out)
-            np.multiply(out, self._volume, out=out)
+            np.multiply(out, volume, out=out)
             np.clip(out, -1.0, 1.0, out=out)
-        self._pos = end
-        if end >= self._n:
-            self._playing = False
-            self._ended = True
+
+        with self._lock:
+            if self._playing:
+                self._gain_cur = gain_cur
+            if self._seek_gen == gen:
+                self._pos = end
+                if end >= self._n:
+                    self._playing = False
+                    self._ended = True
 
     @property
     def playing(self) -> bool:
-        return self._playing
+        with self._lock:
+            return self._playing
 
     def play(self) -> None:
-        if self._seek_to is not None:
-            self._pos = self._seek_to
-            self._seek_to = None
-        if self._pos >= self._n:
-            self._pos = 0
-        self._ended = False
-        self._playing = True
+        with self._lock:
+            if self._pos >= self._n:
+                self._pos = 0
+                self._seek_gen += 1
+            self._seek_pending = False
+            self._ended = False
+            self._playing = True
 
     def pause(self) -> None:
-        self._playing = False
-        self._resume_after_reopen = False
+        with self._lock:
+            self._playing = False
+            self._seek_pending = False
+            self._resume_after_reopen = False
 
     def toggle(self) -> None:
-        if self._playing:
-            self.pause()
-        else:
-            self.play()
+        with self._lock:
+            if self._playing:
+                self._playing = False
+                self._seek_pending = False
+                self._resume_after_reopen = False
+            else:
+                if self._pos >= self._n:
+                    self._pos = 0
+                    self._seek_gen += 1
+                self._seek_pending = False
+                self._ended = False
+                self._playing = True
 
     def seek(self, frame: int) -> None:
         target = max(0, min(int(frame), self._n))
-        if self._playing:
-            self._seek_to = target
-        else:
+        with self._lock:
             self._pos = target
-            self._seek_to = None
-        self._ended = False
+            self._seek_gen += 1
+            self._seek_pending = self._playing
+            self._ended = False
 
     def position(self) -> int:
         """Frame the listener hears now. Paused: the last written frame."""
-        if self._seek_to is not None:
-            return self._seek_to
-        pos = self._pos
-        if not self._playing or self._stream is None:
+        with self._lock:
+            pos = self._pos
+            playing = self._playing
+            seek_pending = self._seek_pending
+            stream = self._stream
+        if not playing or seek_pending or stream is None:
             return pos
         try:
-            latency_s = float(self._stream.latency)
+            latency_s = float(stream.latency)
         except Exception:
             latency_s = 0.0
         latency_frames = int(latency_s * self.sr)
         return max(0, pos - latency_frames)
 
     def consume_ended(self) -> bool:
-        ended = self._ended
-        self._ended = False
-        return ended
+        with self._lock:
+            ended = self._ended
+            self._ended = False
+            return ended
 
     def set_gains(self, gains) -> None:
         values = [float(g) for g in gains]
         if len(values) != len(self._stems):
             raise ValueError(f"expected {len(self._stems)} gains, got {len(values)}")
-        self._gains = values
-        if not self._playing:
-            self._gain_cur = list(self._gains)
+        with self._lock:
+            self._gains = values
+            if not self._playing:
+                self._gain_cur = list(values)
 
     def set_volume(self, volume: float) -> None:
-        self._volume = float(volume)
+        with self._lock:
+            self._volume = float(volume)
 
     def close(self) -> None:
-        self._playing = False
-        self._seek_to = None
-        stream = self._stream
-        self._stream = None
+        with self._lock:
+            self._playing = False
+            self._seek_pending = False
+            stream = self._stream
+            self._stream = None
         if stream is None:
             return
         try:
@@ -341,22 +371,26 @@ class Player:
             pass
 
     def reopen(self, device=None, refresh: bool = True) -> None:
-        was_playing = self._playing or self._resume_after_reopen
         pos = self.position()
-        gains = list(self._gains)
-        volume = self._volume
-        self._resume_after_reopen = was_playing
+        with self._lock:
+            was_playing = self._playing or self._resume_after_reopen
+            gains = list(self._gains)
+            volume = self._volume
+            self._resume_after_reopen = was_playing
         self.close()
-        self._pos = pos
-        self._seek_to = None
-        self._volume = volume
-        self._gains = list(gains)
-        self._gain_cur = list(gains)
-        self._ended = False
+        with self._lock:
+            self._pos = pos
+            self._seek_gen += 1
+            self._seek_pending = False
+            self._volume = volume
+            self._gains = list(gains)
+            self._gain_cur = list(gains)
+            self._ended = False
         if refresh:
             refresh_audio_backend()
         if device is not None:
             self.device = device
         self._open_stream()
-        self._playing = self._resume_after_reopen
-        self._resume_after_reopen = False
+        with self._lock:
+            self._playing = self._resume_after_reopen
+            self._resume_after_reopen = False

@@ -232,6 +232,37 @@ class TestCache(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             cache.publish(t_dup, sha, model="htdemucs")
 
+    def test_is_complete_rejects_corrupt_meta_and_empty_flac_and_publish_quarantines(self):
+        # Case 1: corrupt meta.json
+        sha_meta = "1" * 64
+        t1 = cache.new_temp_dir(sha_meta, model="htdemucs")
+        _write_temp_cache(t1, config.DEMUCS_4_STEMS)
+        final1 = cache.publish(t1, sha_meta, model="htdemucs")
+        (final1 / config.META_FILE).write_text("{bad json", encoding="utf-8")
+        self.assertFalse(cache.is_complete(sha_meta, model="htdemucs"))
+
+        t1_new = cache.new_temp_dir(sha_meta, model="htdemucs")
+        _write_temp_cache(t1_new, config.DEMUCS_4_STEMS, title="Recovered Meta")
+        cache.publish(t1_new, sha_meta, model="htdemucs")
+        self.assertEqual(len(list(final1.parent.glob(f"{sha_meta}.incomplete-*"))), 1)
+        self.assertTrue(cache.is_complete(sha_meta, model="htdemucs"))
+        self.assertEqual(cache.read_meta(sha_meta, model="htdemucs")["title"], "Recovered Meta")
+
+        # Case 2: 0-byte .flac file
+        sha_flac = "2" * 64
+        t2 = cache.new_temp_dir(sha_flac, model="htdemucs")
+        _write_temp_cache(t2, config.DEMUCS_4_STEMS)
+        final2 = cache.publish(t2, sha_flac, model="htdemucs")
+        (final2 / "vocals.flac").write_bytes(b"")
+        self.assertFalse(cache.is_complete(sha_flac, model="htdemucs"))
+
+        t2_new = cache.new_temp_dir(sha_flac, model="htdemucs")
+        _write_temp_cache(t2_new, config.DEMUCS_4_STEMS, title="Recovered Flac")
+        cache.publish(t2_new, sha_flac, model="htdemucs")
+        self.assertEqual(len(list(final2.parent.glob(f"{sha_flac}.incomplete-*"))), 1)
+        self.assertTrue(cache.is_complete(sha_flac, model="htdemucs"))
+        self.assertEqual(cache.read_meta(sha_flac, model="htdemucs")["title"], "Recovered Flac")
+
     def test_publish_replace_existing_swaps_atomically_and_rolls_back(self):
         sha = "f" * 64
         t1 = cache.new_temp_dir(sha, model="htdemucs")

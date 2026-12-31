@@ -207,6 +207,118 @@ class TestPlayer(unittest.TestCase):
         result = player.default_output_endpoint_id()
         self.assertTrue(result is None or isinstance(result, str))
 
+    def test_mid_callback_seek_does_not_overwrite_pos(self):
+        # Distinct values per frame so rendered audio proves which frame started the block.
+        frames = 200
+        ramp = np.arange(frames, dtype=np.float32)[:, np.newaxis] / float(frames)
+        stem = np.repeat(ramp, 2, axis=1)
+        with mock.patch.object(player.sd, "OutputStream", _FakeOutputStream):
+            p = player.Player([stem], 1000)
+        self.addCleanup(p.close)
+        p.set_volume(1.0)
+        p.play()
+
+        target = 120
+        real_multiply = np.multiply
+        fired = {"done": False}
+
+        def hook_multiply(*args, **kwargs):
+            if not fired["done"]:
+                fired["done"] = True
+                p.seek(target)
+            return real_multiply(*args, **kwargs)
+
+        out = np.zeros((50, 2), dtype=np.float32)
+        with mock.patch.object(player.np, "multiply", side_effect=hook_multiply):
+            p._callback(out, 50, None, 0)
+
+        self.assertTrue(fired["done"])
+        self.assertEqual(p._pos, target)
+        self.assertTrue(p.playing)
+        self.assertEqual(p.position(), target)
+
+        out2 = np.zeros((10, 2), dtype=np.float32)
+        p._callback(out2, 10, None, 0)
+        np.testing.assert_allclose(out2[:, 0], stem[target:target + 10, 0], atol=1e-6)
+        self.assertEqual(p._pos, target + 10)
+
+    def test_mid_callback_pause_and_seek_does_not_overwrite_pos(self):
+        stems = [np.full((200, 2), 0.25, dtype=np.float32)]
+        with mock.patch.object(player.sd, "OutputStream", _FakeOutputStream):
+            p = player.Player(stems, 1000)
+        self.addCleanup(p.close)
+        p.set_volume(1.0)
+        p.play()
+
+        target = 80
+        real_multiply = np.multiply
+        fired = {"done": False}
+
+        def hook_multiply(*args, **kwargs):
+            if not fired["done"]:
+                fired["done"] = True
+                p.pause()
+                p.seek(target)
+            return real_multiply(*args, **kwargs)
+
+        out = np.zeros((50, 2), dtype=np.float32)
+        with mock.patch.object(player.np, "multiply", side_effect=hook_multiply):
+            p._callback(out, 50, None, 0)
+
+        self.assertTrue(fired["done"])
+        self.assertFalse(p.playing)
+        self.assertEqual(p._pos, target)
+        self.assertEqual(p.position(), target)
+
+    def test_mid_callback_seek_during_final_block_stays_playing(self):
+        stems = [np.full((100, 2), 0.25, dtype=np.float32)]
+        with mock.patch.object(player.sd, "OutputStream", _FakeOutputStream):
+            p = player.Player(stems, 1000)
+        self.addCleanup(p.close)
+        p.set_volume(1.0)
+        p.seek(60)
+        p.play()
+
+        target = 10
+        real_multiply = np.multiply
+        fired = {"done": False}
+
+        def hook_multiply(*args, **kwargs):
+            if not fired["done"]:
+                fired["done"] = True
+                p.seek(target)
+            return real_multiply(*args, **kwargs)
+
+        # This block reaches end=100 >= _n=100, but mid-callback seek should keep playing.
+        out = np.zeros((60, 2), dtype=np.float32)
+        with mock.patch.object(player.np, "multiply", side_effect=hook_multiply):
+            p._callback(out, 60, None, 0)
+
+        self.assertTrue(fired["done"])
+        self.assertTrue(p.playing)
+        self.assertFalse(p.consume_ended())
+        self.assertEqual(p._pos, target)
+
+    def test_rapid_consecutive_seeks_while_playing(self):
+        frames = 200
+        ramp = np.arange(frames, dtype=np.float32)[:, np.newaxis] / float(frames)
+        stem = np.repeat(ramp, 2, axis=1)
+        with mock.patch.object(player.sd, "OutputStream", _FakeOutputStream):
+            p = player.Player([stem], 1000)
+        self.addCleanup(p.close)
+        p.set_volume(1.0)
+        p.play()
+
+        p.seek(40)
+        p.seek(130)
+        self.assertEqual(p._pos, 130)
+        self.assertEqual(p.position(), 130)
+
+        out = np.zeros((10, 2), dtype=np.float32)
+        p._callback(out, 10, None, 0)
+        np.testing.assert_allclose(out[:, 0], stem[130:140, 0], atol=1e-6)
+        self.assertEqual(p._pos, 140)
+
 
 class TestScope(unittest.TestCase):
     def test_stem_tracer_silence(self):
@@ -667,6 +779,35 @@ class TestOffscreenUI(unittest.TestCase):
                 self._app.processEvents()
                 self.assertEqual(win2.song.stems, expected_stems)
                 mock_build.assert_not_called()
+
+    def test_load_thread_corrupt_nonempty_flac_quarantines_and_rescans(self):
+        sha = "3" * 64
+        folder = cache.cache_dir(sha, model="htdemucs")
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in config.DEMUCS_4_STEMS:
+            (folder / f"{name}.flac").write_bytes(b"not a valid flac file payload")
+        (folder / config.META_FILE).write_text(
+            json.dumps({"title": "Corrupt Song", "stems": list(config.DEMUCS_4_STEMS)}),
+            encoding="utf-8",
+        )
+        self.assertTrue(cache.is_complete(sha, model="htdemucs"))
+
+        src_file = Path(self._tmp.name) / "song.wav"
+        src_file.write_bytes(b"dummy")
+
+        emitted = []
+        worker = ui.LoadThread(src_file, "htdemucs", sha=sha)
+        worker.result.connect(emitted.append)
+        with mock.patch.object(cache, "source_duration", return_value=12.5):
+            worker.run()
+
+        self.assertEqual(len(emitted), 1)
+        kind, payload = emitted[0]
+        self.assertEqual(kind, "scan")
+        self.assertEqual(payload, (str(src_file), sha, 12.5, "htdemucs"))
+        self.assertFalse(folder.exists())
+        quarantined = list(folder.parent.glob(f"{sha}.incomplete-*"))
+        self.assertEqual(len(quarantined), 1)
 
 
 if __name__ == "__main__":
