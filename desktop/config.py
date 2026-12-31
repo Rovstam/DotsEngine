@@ -167,7 +167,46 @@ BANQUET_CHECKPOINT = Path(
     or (DESKTOP_DIR.parent / "separator" / "checkpoints" / "ev-pre-aug.ckpt")
 )
 BANQUET_DEVICE = (os.environ.get("BANQUET_DEVICE") or "cpu").strip() or "cpu"
-BANQUET_TIMEOUT_S = int(os.environ.get("BANQUET_TIMEOUT_S") or "900")
+BANQUET_TIMEOUT_S = int(os.environ.get("BANQUET_TIMEOUT_S") or "3600")
+
+# Stage-2 Sub-Instrument Discovery & Cross-Box Isolation (pure-NumPy NMF)
+SUBINST_NMF_NFFT = 2048
+SUBINST_NMF_HOP = 512
+SUBINST_MAX_COMPONENTS = 4
+SUBINST_NMF_MAX_FRAMES = 1200
+SUBINST_NMF_ITERS = 35
+SUBINST_PREVIEW_SECONDS = 3.0
+SUBINST_MIN_ENERGY_SHARE = 0.04
+SUBINST_DEFAULT_DONOR_BASES = (
+    "other",
+    "guitar",
+    "ac_guitar",
+    "e_guitar",
+    "piano",
+    "keys",
+    "strings",
+    "wind",
+    "sitar",
+)
+
+# LLM Director (CLI-first + optional OpenAI-compatible HTTP API)
+LLM_PROVIDERS: tuple[tuple[str, str], ...] = (
+    ("opencode", "OpenCode CLI (opencode)"),
+    ("junie", "Junie CLI (junie)"),
+    ("gemini", "Gemini CLI (gemini)"),
+    ("claude", "Claude Code CLI (claude)"),
+    ("codex", "Codex CLI (codex)"),
+    ("custom_cli", "Custom CLI Command"),
+    ("http_api", "HTTP API (OpenAI-compatible / Ollama)"),
+)
+LLM_PROVIDER_DEFAULT = (os.environ.get("DOTSENGINE_LLM_PROVIDER") or "opencode").strip() or "opencode"
+LLM_MODEL_DEFAULT = (os.environ.get("DOTSENGINE_LLM_MODEL") or "").strip()
+LLM_CUSTOM_CMD_DEFAULT = (os.environ.get("DOTSENGINE_LLM_CLI") or "").strip()
+LLM_HTTP_BASE_URL_DEFAULT = (
+    os.environ.get("DOTSENGINE_LLM_BASE_URL") or "http://localhost:11434/v1"
+).strip()
+LLM_HTTP_API_KEY_DEFAULT = (os.environ.get("DOTSENGINE_LLM_API_KEY") or "").strip()
+LLM_TIMEOUT_S = int(os.environ.get("DOTSENGINE_LLM_TIMEOUT_S") or "90")
 
 DEFORMER_REPO_URL = "https://github.com/facebookresearch/DeFormer"
 DEFORMER_HF_BASE_URL = "https://huggingface.co/facebook/DeFormer/resolve/main"

@@ -301,6 +301,7 @@ class BoxOptionsDialog(QDialog):
     solo_toggled = Signal(int, bool)
     group_solo_toggled = Signal(list, bool)
     clear_selection_requested = Signal()
+    scan_sub_instruments_requested = Signal(int)
     dialog_closed = Signal()
 
     def __init__(
@@ -544,6 +545,31 @@ class BoxOptionsDialog(QDialog):
         audio_row.addWidget(self.solo_btn, 1)
         root.addLayout(audio_row)
 
+        self.scan_subinst_btn = QPushButton("Scan Sub-Instruments...")
+        self.scan_subinst_btn.setStyleSheet(
+            "QPushButton {"
+            "  background-color: #21344a;"
+            "  border: 1px solid #4a78b0;"
+            "  color: #e8f2ff;"
+            "  font-weight: bold;"
+            "  padding: 5px 8px;"
+            "}"
+            "QPushButton:hover {"
+            "  background-color: #2a425e;"
+            "  border-color: #6b9fd6;"
+            "}"
+            "QPushButton:disabled {"
+            "  background-color: #1b1e24;"
+            "  border: 1px solid #353b48;"
+            "  color: #6b7280;"
+            "  font-weight: normal;"
+            "}"
+        )
+        self.scan_subinst_btn.clicked.connect(
+            lambda: self.scan_sub_instruments_requested.emit(self._stem_idx)
+        )
+        root.addWidget(self.scan_subinst_btn)
+
         # Action buttons (2 compact rows)
         btn_row1 = QHBoxLayout()
         self.auto_presets_btn = QPushButton("Auto Presets")
@@ -647,6 +673,10 @@ class BoxOptionsDialog(QDialog):
             self._group_subtitle.setVisible(False)
             self._group_subtitle.setText("")
             self.reset_box_btn.setText("Reset Box")
+            self.scan_subinst_btn.setEnabled(True)
+            self.scan_subinst_btn.setToolTip(
+                "Discover 2–4 distinct sub-instruments inside this box and pull matching bleed out of other boxes."
+            )
             self._note_pill.setText("●  —")
             self._populate_style_controls(style, muted=muted, soloed=soloed)
         finally:
@@ -682,6 +712,8 @@ class BoxOptionsDialog(QDialog):
             self._group_subtitle.setVisible(True)
             self._note_pill.setText("Group Edit")
             self.reset_box_btn.setText("Reset Selected")
+            self.scan_subinst_btn.setEnabled(False)
+            self.scan_subinst_btn.setToolTip("Select a single box to scan its sub-instruments.")
             self._populate_style_controls(primary_style, muted=muted, soloed=soloed)
         finally:
             self._updating = False
