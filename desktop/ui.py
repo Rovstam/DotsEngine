@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QSpinBox,
+    QStackedWidget,
     QStyle,
     QVBoxLayout,
     QWidget,
@@ -42,6 +43,7 @@ import projects_ui
 import scan
 import stage2
 import stage2_ui
+import start_ui
 import sub_instruments
 import sub_instruments_ui
 import tagger
@@ -408,10 +410,16 @@ class MainWindow(QMainWindow):
         m = root.contentsMargins()
         self._root_margins = (m.left(), m.top(), m.right(), m.bottom())
 
+        self._workspace_page = QWidget()
+        ws_root = QVBoxLayout(self._workspace_page)
+        ws_root.setContentsMargins(0, 0, 0, 0)
+
         self._top_panel = QWidget()
         top_root = QVBoxLayout(self._top_panel)
         top_root.setContentsMargins(0, 0, 0, 0)
         top = QHBoxLayout()
+        self.home_btn = self._button("Home", self.show_start_screen)
+        self.home_btn.setToolTip("Return to Start Screen (Home)")
         self.projects_btn = self._button("Projects...", self.open_projects)
         self.projects_btn.setToolTip("Open Projects manager (Ctrl+P)")
         self.new_project_btn = self._button("New project...", self.open_new_project)
@@ -464,6 +472,7 @@ class MainWindow(QMainWindow):
         self.title_label.setStyleSheet("font-weight: bold;")
         self.time_label = QLabel("00:00 / 00:00")
         for w in (
+            self.home_btn,
             self.projects_btn,
             self.new_project_btn,
             self.open_btn,
@@ -493,7 +502,7 @@ class MainWindow(QMainWindow):
         scan_row.addWidget(self.scan_bar, 2)
         scan_row.addWidget(self.cancel_btn)
         top_root.addLayout(scan_row)
-        root.addWidget(self._top_panel)
+        ws_root.addWidget(self._top_panel)
         self._set_scan_visible(False)
 
         self.scope = ScopeGrid()
@@ -508,12 +517,12 @@ class MainWindow(QMainWindow):
         self.scope.scan_sub_instruments_requested.connect(self.open_scan_sub_instruments)
         self.scope.detect_instruments_requested.connect(self.open_detect_instruments)
         self.scope.status_message.connect(lambda msg: self.status.showMessage(msg))
-        root.addWidget(self.scope, 1)
+        ws_root.addWidget(self.scope, 1)
 
         self._bottom_panel = QWidget()
         bottom_root = QVBoxLayout(self._bottom_panel)
         bottom_root.setContentsMargins(0, 0, 0, 0)
-        root.addWidget(self._bottom_panel)
+        ws_root.addWidget(self._bottom_panel)
 
         self._stem_panel = QWidget()
         self._stem_grid = QGridLayout(self._stem_panel)
@@ -539,8 +548,151 @@ class MainWindow(QMainWindow):
         seek_row.addWidget(self.volume)
         bottom_root.addLayout(seek_row)
 
+        self.start_screen = start_ui.StartScreenWidget(
+            self._project_store,
+            active_project_id=self._current_project.id if self._current_project is not None else None,
+            has_active_workspace=False,
+            can_delete_cache_fn=self._can_delete_project_cache,
+            parent=self,
+        )
+        self._build_start_screen_sections()
+        self.start_screen.new_project_requested.connect(self.open_new_project)
+        self.start_screen.load_projects_requested.connect(self.open_projects)
+        self.start_screen.open_audio_requested.connect(self.open_dialog)
+        self.start_screen.resume_workspace_requested.connect(self.show_workspace)
+        self.start_screen.project_load_requested.connect(self.load_project)
+        self.start_screen.project_renamed.connect(self._on_project_renamed)
+        self.start_screen.project_cache_deleted.connect(self._on_project_cache_deleted)
+        self.start_screen.project_deleted.connect(self._on_project_deleted)
+        self.start_screen.status_message.connect(lambda msg: self.status.showMessage(msg))
+
+        self._pages = QStackedWidget()
+        self._pages.addWidget(self.start_screen)
+        self._pages.addWidget(self._workspace_page)
+        self._pages.setCurrentWidget(self.start_screen)
+        root.addWidget(self._pages, 1)
+
         self.status = self.statusBar()
-        self.status.showMessage("Open a music file (button, or drag it here).")
+        self.status.showMessage("Choose a box to create or load a project, or drop an audio file anywhere.")
+
+    def _build_start_screen_sections(self) -> None:
+        settings_body = QWidget()
+        settings_body.setStyleSheet("background: transparent;")
+        settings_form = QFormLayout(settings_body)
+        settings_form.setContentsMargins(0, 0, 0, 0)
+        settings_form.setSpacing(6)
+
+        self._start_model_combo = QComboBox()
+        for key, info in config.MODELS.items():
+            self._start_model_combo.addItem(info["label"], key)
+        m_idx = self._start_model_combo.findData(self.settings["model_name"])
+        if m_idx >= 0:
+            self._start_model_combo.setCurrentIndex(m_idx)
+        self._start_model_combo.currentIndexChanged.connect(self._on_start_model_changed)
+        settings_form.addRow("Model:", self._start_model_combo)
+
+        self._start_dynamic_check = QCheckBox("Dynamic stems")
+        self._start_dynamic_check.setChecked(bool(self.settings["dynamic_stems"]))
+        self._start_dynamic_check.toggled.connect(self._on_start_dynamic_toggled)
+        settings_form.addRow("", self._start_dynamic_check)
+
+        self._start_quality_combo = QComboBox()
+        for key, label in config.GRAPHICS_QUALITY_CHOICES:
+            self._start_quality_combo.addItem(label, key)
+        q_idx = self._start_quality_combo.findData(
+            self.settings.get("graphics_quality", config.GRAPHICS_QUALITY_DEFAULT)
+        )
+        if q_idx >= 0:
+            self._start_quality_combo.setCurrentIndex(q_idx)
+        self._start_quality_combo.currentIndexChanged.connect(self._on_start_quality_changed)
+        settings_form.addRow("Graphics:", self._start_quality_combo)
+
+        all_settings_btn = QPushButton("All Settings...")
+        all_settings_btn.clicked.connect(self.open_settings)
+        settings_form.addRow(all_settings_btn)
+        self.start_screen.add_side_section("settings", "Settings", settings_body)
+
+        tools_body = QWidget()
+        tools_body.setStyleSheet("background: transparent;")
+        tools_layout = QVBoxLayout(tools_body)
+        tools_layout.setContentsMargins(0, 0, 0, 0)
+        tools_layout.setSpacing(6)
+
+        manage_projects_btn = QPushButton("Manage All Projects...")
+        manage_projects_btn.clicked.connect(self.open_projects)
+        tools_layout.addWidget(manage_projects_btn)
+
+        ai_director_btn = QPushButton("AI Director...")
+        ai_director_btn.clicked.connect(self.open_ai_director)
+        tools_layout.addWidget(ai_director_btn)
+
+        hint_label = QLabel(
+            "Drop any audio file anywhere to open.\n"
+            "Ctrl+N: New project  |  Ctrl+P: Projects  |  Ctrl+K: AI Director"
+        )
+        hint_label.setWordWrap(True)
+        hint_label.setStyleSheet("color: #8b96a8; font-size: 11px; padding-top: 4px;")
+        tools_layout.addWidget(hint_label)
+        self.start_screen.add_side_section("tools", "Tools & Quick Actions", tools_body)
+
+    def _sync_start_screen_settings(self) -> None:
+        if hasattr(self, "_start_model_combo"):
+            self._start_model_combo.blockSignals(True)
+            idx = self._start_model_combo.findData(self._selected_model())
+            if idx >= 0:
+                self._start_model_combo.setCurrentIndex(idx)
+            self._start_model_combo.blockSignals(False)
+        if hasattr(self, "_start_dynamic_check"):
+            self._start_dynamic_check.blockSignals(True)
+            self._start_dynamic_check.setChecked(bool(self.dynamic_check.isChecked()))
+            self._start_dynamic_check.blockSignals(False)
+        if hasattr(self, "_start_quality_combo"):
+            self._start_quality_combo.blockSignals(True)
+            q_idx = self._start_quality_combo.findData(
+                self.settings.get("graphics_quality", config.GRAPHICS_QUALITY_DEFAULT)
+            )
+            if q_idx >= 0:
+                self._start_quality_combo.setCurrentIndex(q_idx)
+            self._start_quality_combo.blockSignals(False)
+
+    def _on_start_model_changed(self, _index: int) -> None:
+        model_key = self._start_model_combo.currentData()
+        idx = self.model_combo.findData(model_key)
+        if idx >= 0 and idx != self.model_combo.currentIndex():
+            self.model_combo.setCurrentIndex(idx)
+
+    def _on_start_dynamic_toggled(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if bool(self.dynamic_check.isChecked()) != enabled:
+            self.dynamic_check.setChecked(enabled)
+
+    def _on_start_quality_changed(self, _index: int) -> None:
+        quality = str(self._start_quality_combo.currentData() or config.GRAPHICS_QUALITY_DEFAULT)
+        if quality not in config.GRAPHICS_QUALITY_PRESETS:
+            quality = config.GRAPHICS_QUALITY_DEFAULT
+        self.settings["graphics_quality"] = quality
+        try:
+            save_settings(self.settings)
+        except OSError:
+            log.exception("could not save graphics quality setting")
+        self._apply_graphics_quality()
+
+    def is_start_screen_visible(self) -> bool:
+        return hasattr(self, "_pages") and self._pages.currentWidget() is self.start_screen
+
+    def show_start_screen(self) -> None:
+        self._sync_start_screen_settings()
+        has_ws = self.song is not None or self._current_project is not None
+        self.start_screen.set_has_active_workspace(has_ws)
+        self.start_screen.set_active_project_id(
+            self._current_project.id if self._current_project is not None else None
+        )
+        self.start_screen.refresh()
+        self._pages.setCurrentWidget(self.start_screen)
+
+    def show_workspace(self) -> None:
+        if hasattr(self, "_pages"):
+            self._pages.setCurrentWidget(self._workspace_page)
 
     def _rebuild_stem_controls(self, stem_names):
         while self._stem_grid.count():
@@ -599,6 +751,10 @@ class MainWindow(QMainWindow):
         )
         self.model_combo.setEnabled(not busy)
         self.dynamic_check.setEnabled(not busy)
+        if hasattr(self, "_start_model_combo"):
+            self._start_model_combo.setEnabled(not busy)
+        if hasattr(self, "_start_dynamic_check"):
+            self._start_dynamic_check.setEnabled(not busy)
         if hasattr(self, "extract_btn"):
             self.extract_btn.setEnabled(self.song is not None and not busy)
         if hasattr(self, "detect_btn"):
@@ -623,11 +779,14 @@ class MainWindow(QMainWindow):
             self.rescan_btn.setEnabled(not busy)
 
     def _apply_chrome(self, visible):
-        self._top_panel.setVisible(visible)
-        self._bottom_panel.setVisible(visible)
+        if not self.is_start_screen_visible():
+            self._top_panel.setVisible(visible)
+            self._bottom_panel.setVisible(visible)
+            self._central.setStyleSheet("" if visible else "#central { background-color: black; }")
+        else:
+            self._central.setStyleSheet("")
         self.statusBar().setVisible(visible)
         self._root.setContentsMargins(*(self._root_margins if visible else (0, 0, 0, 0)))
-        self._central.setStyleSheet("" if visible else "#central { background-color: black; }")
 
     def toggle_fullscreen(self):
         if self.isFullScreen():
@@ -711,6 +870,7 @@ class MainWindow(QMainWindow):
             save_settings(self.settings)
         except OSError:
             log.exception("could not save model setting")
+        self._sync_start_screen_settings()
 
         if self.song is not None:
             if self.song.model == new_model:
@@ -779,6 +939,7 @@ class MainWindow(QMainWindow):
             log.error("open failed, file not found: %s", path)
             return
         model_name = self._selected_model()
+        self.show_workspace()
         self._busy = True
         self._sync_model_controls()
         self.status.showMessage(f"Checking cache for {path.name}...")
@@ -836,6 +997,7 @@ class MainWindow(QMainWindow):
     def _on_loaded(self, payload):
         kind, data = payload
         if kind == "cached":
+            self.show_workspace()
             self._raw_song = data
             self._dynamic_result = None
             self._stage2_queue.clear()
@@ -883,6 +1045,7 @@ class MainWindow(QMainWindow):
                 self._sync_model_controls()
                 self.status.showMessage(f"Loaded from cache ({data.model}, no model run): {data.title}")
         elif kind == "scan":
+            self.show_workspace()
             path, sha, duration, model_name = data
             self._begin_scan(path, sha, duration, model_name)
         else:
@@ -899,6 +1062,7 @@ class MainWindow(QMainWindow):
             save_settings(self.settings)
         except OSError:
             log.exception("could not save dynamic stems setting")
+        self._sync_start_screen_settings()
         if self._raw_song is None:
             self.status.showMessage("Dynamic stems enabled." if enabled else "Dynamic stems disabled.")
             return
@@ -1042,6 +1206,9 @@ class MainWindow(QMainWindow):
                 if self._llm_dialog is not None:
                     self._llm_dialog.set_cue_count(0)
         self.song = song
+        if hasattr(self, "start_screen"):
+            self.start_screen.set_has_active_workspace(True)
+        self.show_workspace()
         self._rebuild_stem_controls(song.stems)
         self._audio_endpoint_id = default_output_endpoint_id()
         self._audio_retries = 0
@@ -2264,6 +2431,8 @@ class MainWindow(QMainWindow):
             self._projects_dialog.widget.refresh()
         if vals["load_now"]:
             self.load_project(proj)
+        elif self.is_start_screen_visible():
+            self.start_screen.refresh()
         return proj
 
     def _snapshot_project_state(self) -> dict:
@@ -2434,6 +2603,11 @@ class MainWindow(QMainWindow):
 
         if self._projects_dialog is not None:
             self._projects_dialog.widget.set_active_project_id(project.id)
+        if hasattr(self, "start_screen"):
+            self.start_screen.set_active_project_id(project.id)
+            self.start_screen.set_has_active_workspace(True)
+        self._sync_start_screen_settings()
+        self.show_workspace()
 
         if project.audio_path and Path(project.audio_path).is_file():
             self.status.showMessage(f"Loading project '{project.name}'...")
@@ -2489,6 +2663,8 @@ class MainWindow(QMainWindow):
             self.status.showMessage(
                 f"Local cache deleted ({projects.format_bytes(result.freed_bytes)} freed); unloaded active song."
             )
+        if hasattr(self, "start_screen") and self.is_start_screen_visible():
+            self.start_screen.refresh()
 
     def _on_project_deleted(self, project_id: str) -> None:
         if self._current_project is not None and self._current_project.id == project_id:
@@ -2505,6 +2681,15 @@ class MainWindow(QMainWindow):
             else:
                 self.title_label.setText("No song loaded")
                 self.setWindowTitle(config.APP_NAME)
+        if hasattr(self, "start_screen"):
+            self.start_screen.set_active_project_id(
+                self._current_project.id if self._current_project is not None else None
+            )
+            self.start_screen.set_has_active_workspace(
+                self.song is not None or self._current_project is not None
+            )
+            if self.is_start_screen_visible():
+                self.start_screen.refresh()
 
     def _on_project_renamed(self, project: projects.Project) -> None:
         if self._current_project is not None and self._current_project.id == project.id:
@@ -2520,6 +2705,8 @@ class MainWindow(QMainWindow):
             else:
                 self.title_label.setText(f"[{project.name}] No song loaded")
                 self.setWindowTitle(f"{config.APP_NAME} - [{project.name}]")
+        if hasattr(self, "start_screen") and self.is_start_screen_visible():
+            self.start_screen.refresh()
 
     # ----- settings, keys, drag and drop, close --------------------------
 
@@ -2546,6 +2733,7 @@ class MainWindow(QMainWindow):
             else:
                 self.status.showMessage("Scope settings saved.")
             self._apply_graphics_quality()
+            self._sync_start_screen_settings()
 
     def keyPressEvent(self, event):
         if event.isAutoRepeat():
@@ -2554,6 +2742,25 @@ class MainWindow(QMainWindow):
         key = int(event.key())
         text = event.text()
         shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        if self.is_start_screen_visible():
+            if key == int(Qt.Key.Key_F) and event.modifiers() == Qt.KeyboardModifier.NoModifier:
+                self.toggle_fullscreen()
+                event.accept()
+                return
+            if key == int(Qt.Key.Key_K) and bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+                self.open_ai_director()
+                event.accept()
+                return
+            if key == int(Qt.Key.Key_P) and bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+                self.open_projects()
+                event.accept()
+                return
+            if key == int(Qt.Key.Key_N) and bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+                self.open_new_project()
+                event.accept()
+                return
+            super().keyPressEvent(event)
+            return
         if key == int(Qt.Key.Key_Escape) and self.scope.selected_stems():
             self.scope.clear_selection()
             event.accept()
