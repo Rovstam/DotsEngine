@@ -45,6 +45,9 @@ class Stage2Extraction:
     target_stereo: np.ndarray   # (frames, 2) float32
     residual_stereo: np.ndarray # (frames, 2) float32
     sr: int
+    donor_stems: tuple[str, ...] = ()
+    donor_pulled: dict[str, np.ndarray] | None = None
+    base_mode: str = "raw"
 
 
 def slugify_instrument(name: str) -> str:
@@ -118,10 +121,14 @@ def extraction_key(
     source_stem: str,
     query_sha: str,
     backend: str = "banquet",
+    donor_stems: tuple[str, ...] | list[str] | None = None,
 ) -> str:
     """Deterministic safe cache folder name '<slug>-<sha256[:10]>'."""
     slug = slugify_instrument(instrument_name)
-    payload = f"{slug}|{source_stem}|{query_sha}|{backend}".encode("utf-8")
+    base = f"{slug}|{source_stem}|{query_sha}|{backend}"
+    if donor_stems is not None:
+        base += "|" + ",".join(sorted(donor_stems))
+    payload = base.encode("utf-8")
     digest = hashlib.sha256(payload).hexdigest()[:10]
     return f"{slug}-{digest}"
 
@@ -181,7 +188,18 @@ def is_stage2_complete(sha: str, key: str, model: str | None = None) -> bool:
         return False
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        return isinstance(meta, dict) and meta.get("version") == config.STAGE2_CACHE_VERSION
+        if not isinstance(meta, dict) or meta.get("version") != config.STAGE2_CACHE_VERSION:
+            return False
+        pulled_files = meta.get("pulled_files")
+        if pulled_files is not None:
+            if not isinstance(pulled_files, dict):
+                return False
+            for donor_name, fname in pulled_files.items():
+                if not isinstance(donor_name, str) or not _is_safe_key(fname):
+                    return False
+                if not (folder / fname).is_file():
+                    return False
+        return True
     except (OSError, ValueError, TypeError):
         return False
 
@@ -272,9 +290,38 @@ def load_stage2_extraction(sha: str, key: str, model: str | None = None) -> Stag
 
     target = _to_stereo(target)
     residual = _to_stereo(residual)
-    frames = min(target.shape[0], residual.shape[0])
+
+    donor_pulled: dict[str, np.ndarray] | None = None
+    pulled_files = meta.get("pulled_files")
+    if isinstance(pulled_files, dict) and pulled_files:
+        donor_pulled = {}
+        for donor_name, fname in pulled_files.items():
+            p_arr, sr_p = sf.read(str(folder / fname), dtype="float32", always_2d=True)
+            if int(sr_p) != sr:
+                raise ValueError(
+                    f"Stage-2 pulled stem {donor_name!r} sample rate {sr_p} != target sample rate {sr}"
+                )
+            donor_pulled[str(donor_name)] = _to_stereo(p_arr)
+
+    frame_counts = [target.shape[0], residual.shape[0]]
+    if donor_pulled:
+        frame_counts.extend(arr.shape[0] for arr in donor_pulled.values())
+    frames = min(frame_counts)
     target = np.ascontiguousarray(target[:frames], dtype=np.float32)
     residual = np.ascontiguousarray(residual[:frames], dtype=np.float32)
+    if donor_pulled is not None:
+        donor_pulled = {
+            k: np.ascontiguousarray(v[:frames], dtype=np.float32)
+            for k, v in donor_pulled.items()
+        }
+
+    raw_donors = meta.get("donor_stems")
+    if isinstance(raw_donors, list) and raw_donors:
+        donor_stems = tuple(str(d) for d in raw_donors)
+    elif donor_pulled:
+        donor_stems = tuple(donor_pulled.keys())
+    else:
+        donor_stems = ()
 
     instrument_name = str(meta.get("instrument_name") or key)
     stem_key = str(meta.get("stem_key") or f"s2_{slugify_instrument(instrument_name)}")
@@ -289,7 +336,83 @@ def load_stage2_extraction(sha: str, key: str, model: str | None = None) -> Stag
         target_stereo=target,
         residual_stereo=residual,
         sr=sr,
+        donor_stems=donor_stems,
+        donor_pulled=donor_pulled,
+        base_mode=str(meta.get("base_mode") or "raw"),
     )
+
+
+def save_crossbox_extraction(
+    sha: str,
+    model_name: str,
+    result: Any,
+    *,
+    query_path: str = "",
+    query_sha: str = "",
+    base_mode: str = "raw",
+    replace_existing: bool = True,
+) -> str:
+    """Persist a CrossBoxExtractionResult atomically into the Stage-2 cache and return its key."""
+    donor_stems = tuple(result.donor_stems)
+    key = extraction_key(
+        result.instrument_name,
+        result.source_stem,
+        query_sha,
+        backend=result.backend,
+        donor_stems=donor_stems,
+    )
+    temp_dir = new_stage2_temp_dir(sha, key, model=model_name)
+    try:
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        sr = int(result.sr)
+        target = np.ascontiguousarray(np.clip(result.target_stereo, -1.0, 1.0), dtype=np.float32)
+        residual = np.ascontiguousarray(np.clip(result.residual_stereo, -1.0, 1.0), dtype=np.float32)
+        sf.write(str(temp_dir / "target.flac"), target, sr, format="FLAC", subtype=config.FLAC_SUBTYPE)
+        sf.write(str(temp_dir / "residual.flac"), residual, sr, format="FLAC", subtype=config.FLAC_SUBTYPE)
+
+        pulled_files: dict[str, str] = {}
+        used_fnames: set[str] = set()
+        for donor_name, arr in result.donor_pulled.items():
+            d_slug = slugify_instrument(donor_name)
+            fname = f"pulled_{d_slug}.flac"
+            suffix = 2
+            while fname in used_fnames:
+                fname = f"pulled_{d_slug}_{suffix}.flac"
+                suffix += 1
+            used_fnames.add(fname)
+            sf.write(
+                str(temp_dir / fname),
+                np.ascontiguousarray(np.clip(arr, -1.0, 1.0), dtype=np.float32),
+                sr,
+                format="FLAC",
+                subtype=config.FLAC_SUBTYPE,
+            )
+            pulled_files[donor_name] = fname
+
+        frames = int(target.shape[0])
+        meta = {
+            "version": config.STAGE2_CACHE_VERSION,
+            "key": key,
+            "instrument_name": result.instrument_name,
+            "stem_key": result.stem_key,
+            "source_stem": result.source_stem,
+            "donor_stems": list(donor_stems),
+            "pulled_files": pulled_files,
+            "query_path": str(query_path),
+            "query_sha": str(query_sha),
+            "backend": result.backend,
+            "base_mode": str(base_mode),
+            "sample_rate": sr,
+            "frames": frames,
+            "duration_s": frames / float(sr) if sr > 0 else 0.0,
+            "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        }
+        (temp_dir / config.META_FILE).write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        publish_stage2(temp_dir, sha, key, model=model_name, replace_existing=replace_existing)
+        return key
+    except Exception:
+        cache.discard_temp(temp_dir)
+        raise
 
 
 def apply_stage2_to_song(
@@ -304,6 +427,91 @@ def apply_stage2_to_song(
     """
     if not extractions:
         return raw_song
+
+    if any(ext.donor_pulled is not None for ext in extractions):
+        raw_frames = min((s.shape[0] for s in raw_song.stereo), default=0)
+        entries: list[list[Any]] = [
+            [stem_name, np.ascontiguousarray(raw_song.stereo[idx][:raw_frames], dtype=np.float32).copy()]
+            for idx, stem_name in enumerate(raw_song.stems)
+        ]
+        used_keys: set[str] = {entry[0] for entry in entries}
+
+        def _find_idx(stem_name: str) -> int | None:
+            for i, (name, _arr) in enumerate(entries):
+                if name == stem_name:
+                    return i
+            res_name = f"{stem_name}_residual"
+            for i, (name, _arr) in enumerate(entries):
+                if name == res_name:
+                    return i
+            return None
+
+        changed = False
+        for ext in extractions:
+            src_idx = _find_idx(ext.source_stem)
+            if src_idx is None:
+                continue
+            changed = True
+
+            if ext.donor_pulled is not None:
+                t_arr = np.zeros((raw_frames, 2), dtype=np.float32)
+                matched_any = False
+                for donor_name, pulled_arr in ext.donor_pulled.items():
+                    d_idx = _find_idx(donor_name)
+                    if d_idx is None:
+                        continue
+                    n = min(raw_frames, pulled_arr.shape[0])
+                    if n > 0:
+                        slice_arr = pulled_arr[:n]
+                        entries[d_idx][1][:n] -= slice_arr
+                        t_arr[:n] += slice_arr
+                        matched_any = True
+                if not matched_any:
+                    n = min(raw_frames, ext.target_stereo.shape[0])
+                    if n > 0:
+                        t_arr[:n] = ext.target_stereo[:n]
+            else:
+                t_arr = np.zeros((raw_frames, 2), dtype=np.float32)
+                n = min(raw_frames, ext.target_stereo.shape[0])
+                if n > 0:
+                    t_arr[:n] = ext.target_stereo[:n]
+                entries[src_idx][1] -= t_arr
+
+            cur_src_name = entries[src_idx][0]
+            if not cur_src_name.endswith("_residual"):
+                res_name = f"{ext.source_stem}_residual"
+                entries[src_idx][0] = res_name
+                used_keys.add(res_name)
+
+            base_key = ext.stem_key or f"s2_{slugify_instrument(ext.instrument_name)}"
+            out_key = base_key
+            suffix = 2
+            while out_key in used_keys:
+                out_key = f"{base_key}_{suffix}"
+                suffix += 1
+            used_keys.add(out_key)
+            entries.insert(src_idx, [out_key, np.ascontiguousarray(t_arr, dtype=np.float32)])
+
+        if not changed:
+            return raw_song
+
+        new_stems_cb = tuple(name for name, _ in entries)
+        new_stereo_cb = [np.ascontiguousarray(arr, dtype=np.float32) for _, arr in entries]
+        new_mono_cb = [
+            np.ascontiguousarray(arr.mean(axis=1, dtype=np.float32), dtype=np.float32)
+            for arr in new_stereo_cb
+        ]
+        return cache.Song(
+            sha=raw_song.sha,
+            path=raw_song.path,
+            title=raw_song.title,
+            duration=raw_frames / float(raw_song.sr) if raw_song.sr else raw_song.duration,
+            sr=int(raw_song.sr),
+            stereo=new_stereo_cb,
+            mono=new_mono_cb,
+            model=raw_song.model,
+            stems=new_stems_cb,
+        )
 
     by_source: dict[str, list[Stage2Extraction]] = {}
     for ext in extractions:
@@ -592,3 +800,136 @@ class BanquetJob:
         if self._reader is not None:
             self._reader.join(timeout=2.0)
         return cache.discard_temp(self.temp_dir)
+
+
+class CrossBoxBanquetJob(BanquetJob):
+    """Banquet job that runs on the sum of donor stems and partitions target back across them."""
+
+    def __init__(
+        self,
+        *,
+        sha: str,
+        model_name: str,
+        source_stem: str,
+        donor_stereos: dict[str, np.ndarray],
+        sr: int,
+        query_path: str | os.PathLike,
+        query_sha: str,
+        instrument_name: str,
+        base_mode: str = "raw",
+        key: str | None = None,
+        python_exe: str | os.PathLike | None = None,
+        worker_script: str | os.PathLike | None = None,
+        banquet_dir: str | os.PathLike | None = None,
+        checkpoint: str | os.PathLike | None = None,
+        device: str | None = None,
+        timeout_s: float | None = None,
+    ):
+        self.donor_stereos = dict(donor_stereos)
+        self.donor_stems = tuple(self.donor_stereos.keys())
+        self.sr = int(sr)
+        self.base_mode = str(base_mode)
+        resolved_key = key or extraction_key(
+            instrument_name,
+            source_stem,
+            query_sha,
+            backend="banquet_crossbox",
+            donor_stems=self.donor_stems,
+        )
+        super().__init__(
+            sha=sha,
+            model_name=model_name,
+            source_stem=source_stem,
+            input_path="",
+            query_path=query_path,
+            query_sha=query_sha,
+            instrument_name=instrument_name,
+            key=resolved_key,
+            python_exe=python_exe,
+            worker_script=worker_script,
+            banquet_dir=banquet_dir,
+            checkpoint=checkpoint,
+            device=device,
+            timeout_s=timeout_s,
+        )
+        self.input_path = self.temp_dir / "donor_mix.flac"
+
+    def start(self) -> None:
+        self.temp_dir.mkdir(parents=True, exist_ok=True)
+        arrays = [np.asarray(arr, dtype=np.float32) for arr in self.donor_stereos.values()]
+        frames = min((a.shape[0] for a in arrays), default=0)
+        mix = np.zeros((frames, 2), dtype=np.float32)
+        for a in arrays:
+            if a.ndim == 1:
+                mix += np.stack([a[:frames], a[:frames]], axis=1)
+            elif a.shape[1] == 1:
+                mix += np.repeat(a[:frames], 2, axis=1)
+            else:
+                mix += a[:frames, :2]
+        sf.write(
+            str(self.input_path),
+            np.ascontiguousarray(np.clip(mix, -1.0, 1.0), dtype=np.float32),
+            self.sr,
+            format="FLAC",
+            subtype=config.FLAC_SUBTYPE,
+        )
+        super().start()
+
+    def finalize_crossbox(self) -> dict[str, Any]:
+        """Split Banquet target across donors, write pulled_*.flac & residual.flac, update meta.json."""
+        import sub_instruments
+
+        target, sr_t = sf.read(str(self.temp_dir / "target.flac"), dtype="float32", always_2d=True)
+        sr = int(sr_t)
+        if target.shape[1] == 1:
+            target = np.repeat(target, 2, axis=1)
+        elif target.shape[1] > 2:
+            target = target[:, :2]
+        target = np.ascontiguousarray(target, dtype=np.float32)
+
+        donor_pulled = sub_instruments.split_target_across_donors(target, self.donor_stereos)
+        pulled_files: dict[str, str] = {}
+        used_fnames: set[str] = set()
+        for donor_name, arr in donor_pulled.items():
+            d_slug = slugify_instrument(donor_name)
+            fname = f"pulled_{d_slug}.flac"
+            suffix = 2
+            while fname in used_fnames:
+                fname = f"pulled_{d_slug}_{suffix}.flac"
+                suffix += 1
+            used_fnames.add(fname)
+            sf.write(
+                str(self.temp_dir / fname),
+                np.ascontiguousarray(np.clip(arr, -1.0, 1.0), dtype=np.float32),
+                sr,
+                format="FLAC",
+                subtype=config.FLAC_SUBTYPE,
+            )
+            pulled_files[donor_name] = fname
+
+        src_arr = np.asarray(self.donor_stereos[self.source_stem], dtype=np.float32)
+        if src_arr.ndim == 1:
+            src_arr = np.stack([src_arr, src_arr], axis=1)
+        elif src_arr.shape[1] == 1:
+            src_arr = np.repeat(src_arr, 2, axis=1)
+        elif src_arr.shape[1] > 2:
+            src_arr = src_arr[:, :2]
+        pulled_src = donor_pulled[self.source_stem]
+        n = min(src_arr.shape[0], pulled_src.shape[0])
+        residual = np.ascontiguousarray(np.clip(src_arr[:n] - pulled_src[:n], -1.0, 1.0), dtype=np.float32)
+        sf.write(str(self.temp_dir / "residual.flac"), residual, sr, format="FLAC", subtype=config.FLAC_SUBTYPE)
+
+        meta_path = self.temp_dir / config.META_FILE
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta["backend"] = "banquet_crossbox"
+        meta["donor_stems"] = list(self.donor_stems)
+        meta["pulled_files"] = pulled_files
+        meta["base_mode"] = self.base_mode
+        meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+        if self.input_path.exists():
+            try:
+                self.input_path.unlink()
+            except OSError:
+                pass
+        return meta

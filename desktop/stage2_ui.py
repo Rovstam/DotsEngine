@@ -61,7 +61,7 @@ class ExtractInstrumentDialog(QDialog):
         form = QFormLayout()
 
         self.name_edit = QLineEdit()
-        self.name_edit.setPlaceholderText("e.g. Lead Synth, Solo Sax, Shaker")
+        self.name_edit.setPlaceholderText("Any label for the new box (e.g. Lead Synth, Music Box)")
         form.addRow("Instrument name", self.name_edit)
 
         self.source_combo = QComboBox()
@@ -79,6 +79,12 @@ class ExtractInstrumentDialog(QDialog):
         # Reference query audio choices
         query_label = QLabel("<b>Reference Query Audio</b>")
         root.addWidget(query_label)
+        query_tip = QLabel(
+            "Banquet matches audio timbre (no fixed instrument list) — pick a 3–10s clip or sample file below."
+        )
+        query_tip.setStyleSheet("color: #999; font-size: 11px;")
+        query_tip.setWordWrap(True)
+        root.addWidget(query_tip)
 
         self.clip_radio = QRadioButton("Clip from current song")
         self.file_radio = QRadioButton("Saved / Local audio file")

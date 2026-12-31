@@ -3,3 +3,5 @@ AudioSep/
 checkpoints/
 out/
 __pycache__/
+.venv-banquet/
+query-bandit/

@@ -177,3 +177,47 @@ Each export writes a sibling `<model>.meta.json` containing `stems`, `sample_rat
    - Add its stem labels to `STEM_LABELS` (`synth_lead`, `synth_pad`, `bell_pluck`, `strings`, `brass`, `other_residual`).
    - Add an entry in `MODELS` pointing `checkpoint` to `"scnet_other_splitter.onnx"` with a dedicated ONNX Stage-2 backend entry (once the Stage-2 runner is wired up in the desktop backend).
 3. Benchmark end-to-end wall-clock runtime and RAM usage on a CPU-only i3 laptop against a 3-minute track before switching the default preset.
+
+---
+
+## 7. Gaps & Future Neural Roadmap (What Built-In CPU Sub-Instrument Isolation Cannot Achieve Yet)
+
+### 7.1 Built-In CPU Baseline vs. Neural Ceiling
+
+DotsEngine's built-in right-click **"Scan Sub-Instruments..."** delivers immediate, zero-install sub-instrument discovery on CPU (~3–8 seconds):
+
+- Pure-NumPy **NMF timbre discovery** inside the selected stem.
+- Automatic **3-second cleanest-moment preview** for quick auditioning.
+- Phase- and template-gated **Cross-Box Wiener bleed pulling** across donor boxes (`other`, `guitar`, `piano`) with **100% additivity** preserved.
+- Automatic **Banquet (`query-bandit`) query-by-example handoff** whenever Banquet is installed in a separate PyTorch venv.
+
+That pure-NumPy + Wiener baseline solves many practical isolation and cross-box cleanup tasks today, but it hits hard algorithmic ceilings on dense, overlapping, or semantically ambiguous audio that only GPU-trained neural models can close.
+
+### 7.2 What Cannot Be Achieved Yet (and Why Neural Training Is Required)
+
+1. **Dense Co-Occurring Same-Timbre Overlap**
+   - *Current limit*: When two thick synths (e.g., two detuned supersaw layers, or a supersaw + bright trance pad) play the exact same chords with overlapping spectra at the exact same time, NMF basis factorization and magnitude/phase Wiener masks cannot disentangle them cleanly.
+   - *Future neural upgrade*: Deep time-frequency / complex-mask neural separation trained on layered synthetic and real EDM multitracks where co-occurring harmonic stacks are explicitly supervised.
+
+2. **Joint Multi-Box Neural Bleed Consolidation (Multi-Stem Input Stage-2 SCNet)**
+   - *Current limit*: The planned Stage-2 `SCNet` (`scnet_other_splitter.yaml`) only ingests the 2-channel `other` stem and cannot see synth bleed that Stage-1 `htdemucs_6s` leaked into `guitar` and `piano`.
+   - *Future neural upgrade*: Train a **6-channel multi-stem-input Stage-2 SCNet** ingesting `(other, guitar, piano)` together on simulated Stage-1 bleed mixtures. It would jointly output unified `synth_lead`, `synth_pad`, `bell_pluck`, `strings`, `brass`, and `other_residual` **plus** cleaned `guitar_clean` and `piano_clean` directly—eliminating post-hoc Wiener subtraction artifacts.
+
+3. **Fast CPU-Friendly Query-by-Example Distillation (Banquet → Lightweight ONNX Student)**
+   - *Current limit*: Full Banquet (`query-bandit`) handles dense overlap much better than NMF when fed the same auto-discovered 3-second snippet, but it takes roughly **1–2 minutes per query** on an i3 CPU and requires a separate PyTorch venv.
+   - *Future neural upgrade*: Distill Banquet into a compact, INT8-quantizable **ONNX query-conditioned SCNet / Band-Split student** (~5–15 seconds per query on an i3 CPU) bundled completely offline with DotsEngine.
+
+4. **True Semantic Instrument Auto-Naming**
+   - *Current limit*: Built-in CPU discovery assigns heuristic acoustic labels (`High Bell / Pluck`, `Bright Lead Synth`, `Warm Pad`) from spectral centroid, flatness, and attack sharpness. It cannot semantically recognize specific instruments (e.g., violin vs. cello vs. oboe vs. accordion).
+   - *Future neural upgrade*: Run a tiny offline **ONNX audio tagger** (e.g., distilled PANNs / PaSST / CLAP audio head) on each discovered 3-second clip to suggest true instrument labels automatically.
+
+5. **Shared Reverb Tail & Ambience Attribution**
+   - *Current limit*: Wet reverb tails shared across `other`, `guitar`, and `piano` remain ambiguous to NMF and Wiener ratio splitting, causing slight tail dulling or residual bleed remnants.
+   - *Future neural upgrade*: Add realistic wet/send-reverb augmentations to the Stage-2 multi-stem training pipeline so the network learns source-consistent dereverberation and tail attribution.
+
+### 7.3 Updated Validation Gates for Future Multi-Stem Neural Models
+
+Pair these two gates with Section 5 when evaluating future multi-stem and distilled query-by-example models:
+
+1. **Cross-box bleed reduction (dB)**: Measure bleed suppression in `guitar` and `piano` (comparing before vs. after against clean ground-truth stems) on test mixtures where a synth leaks across Stage-1 `htdemucs_6s` boxes.
+2. **Dense chord overlap ear check**: Audition synthetic and real EDM excerpts where two thick synths play identical chords simultaneously, verifying clean separation without pumping, metallic phasiness, or collapsed residual energy.

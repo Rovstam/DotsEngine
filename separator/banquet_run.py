@@ -8,8 +8,11 @@ Writes target.flac, residual.flac, and meta.json into --out.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import json
+import math
+import os
 import sys
 from pathlib import Path
 
@@ -57,6 +60,16 @@ def _run_banquet_inference(
 ) -> tuple[np.ndarray, int]:
     """Load kwatcharasupat/query-bandit and separate target stem from input using query."""
     import torch
+    import torch.nn.functional as F
+
+    threads_env = os.environ.get("BANQUET_THREADS", "").strip()
+    if threads_env:
+        try:
+            n_threads = int(threads_env)
+        except ValueError:
+            n_threads = 0
+        if n_threads > 0:
+            torch.set_num_threads(n_threads)
 
     if not banquet_dir.is_dir():
         raise FileNotFoundError(f"query-bandit repo not found: {banquet_dir}")
@@ -68,39 +81,149 @@ def _run_banquet_inference(
         sys.path.insert(0, repo_str)
 
     _emit("Loading Banquet model", 0.15)
-    # Import Banquet / query-bandit modules dynamically from cloned repo
-    from src.models.query_bandit import QueryBandit  # type: ignore
+    # PyTorch 2.16+ removed torch.jit.script, which maskestim.py calls on two nn.Sequential blocks.
+    if not hasattr(torch.jit, "script"):
+        torch.jit.script = lambda obj, *args, **kwargs: obj  # type: ignore[attr-defined]
+    from core.models.e2e.bandit.bandit import PasstFiLMConditionedBandit  # type: ignore
+
+    default_kwargs: dict[str, object] = {
+        "in_channel": 2,
+        "band_type": "musical",
+        "n_bands": 64,
+        "additive_film": True,
+        "multiplicative_film": True,
+        "film_depth": 2,
+        "n_sqm_modules": 8,
+        "emb_dim": 128,
+        "rnn_dim": 256,
+        "bidirectional": True,
+        "rnn_type": "GRU",
+        "mlp_dim": 512,
+        "hidden_activation": "Tanh",
+        "hidden_activation_kwargs": None,
+        "complex_mask": True,
+        "use_freq_weights": True,
+        "n_fft": 2048,
+        "win_length": 2048,
+        "hop_length": 512,
+        "window_fn": "hann_window",
+        "wkwargs": None,
+        "power": None,
+        "center": True,
+        "normalized": True,
+        "pad_mode": "reflect",
+        "onesided": True,
+        "fs": 44100,
+    }
+
+    kwargs = dict(default_kwargs)
+    cfg_path = banquet_dir / "config" / "models" / "bandit-query.yml"
+    if cfg_path.is_file():
+        try:
+            import yaml  # type: ignore
+
+            loaded_cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_cfg, dict) and isinstance(loaded_cfg.get("kwargs"), dict):
+                kwargs = dict(loaded_cfg["kwargs"])
+        except ImportError:
+            pass
 
     dev = torch.device(device if device != "auto" else ("cuda" if torch.cuda.is_available() else "cpu"))
-    ckpt = torch.load(str(checkpoint), map_location=dev)
-    state = ckpt.get("state_dict", ckpt) if isinstance(ckpt, dict) else ckpt
+    # Redirect hear21passt's verbose architecture printout so stdout stays clean JSON progress lines.
+    with contextlib.redirect_stdout(sys.stderr):
+        model = PasstFiLMConditionedBandit(**kwargs)
 
-    model = QueryBandit.load_from_checkpoint(str(checkpoint), map_location=dev) if hasattr(QueryBandit, "load_from_checkpoint") else QueryBandit()
-    if not hasattr(QueryBandit, "load_from_checkpoint") and isinstance(state, dict):
-        cleaned = {k.removeprefix("model."): v for k, v in state.items()}
-        model.load_state_dict(cleaned, strict=False)
+    try:
+        ckpt = torch.load(str(checkpoint), map_location=dev, weights_only=False)
+    except TypeError:
+        ckpt = torch.load(str(checkpoint), map_location=dev)
+    state = ckpt.get("state_dict", ckpt) if isinstance(ckpt, dict) else ckpt
+    if not isinstance(state, dict):
+        raise RuntimeError(f"Unexpected checkpoint format: {type(state).__name__}")
+
+    cleaned = {}
+    for k, v in state.items():
+        if k.startswith("loss.") or k.startswith("metrics."):
+            continue
+        cleaned[k[6:] if k.startswith("model.") else k] = v
+
+    res = model.load_state_dict(cleaned, strict=False)
+    critical_keys = ("band_split", "tf_model", "mask_estim", "film")
+    missing_critical = [k for k in res.missing_keys if any(ck in k for ck in critical_keys)]
+    if missing_critical:
+        raise RuntimeError(f"Checkpoint missing critical model weights: {missing_critical[:10]}")
+
     model.to(dev)
     model.eval()
 
-    target_sr = int(getattr(model, "fs", input_sr))
+    target_sr = int(kwargs.get("fs", 44100))
     mix_arr = _linear_resample_stereo(input_stereo, input_sr, target_sr)
     qry_arr = _linear_resample_stereo(query_stereo, query_sr, target_sr)
 
-    _emit("Running Banquet separation", 0.40)
-    mix_t = torch.from_numpy(mix_arr.T).unsqueeze(0).to(dev)  # (1, 2, T)
-    qry_t = torch.from_numpy(qry_arr.T).unsqueeze(0).to(dev)  # (1, 2, Q)
+    # Match query-bandit/train.py:inference_byoq (fixed 10s query)
+    query_len = int(round(10.0 * target_sr))
+    q_frames = qry_arr.shape[0]
+    if q_frames == 0:
+        raise ValueError("Query audio is empty")
+    if q_frames > query_len:
+        qry_arr = qry_arr[:query_len]
+    elif q_frames < query_len:
+        reps = query_len // q_frames + 1
+        qry_arr = np.tile(qry_arr, (reps, 1))[:query_len]
 
-    with torch.no_grad():
-        if hasattr(model, "separate"):
-            est = model.separate(mix_t, qry_t)
-        else:
-            batch = {"mixture": {"audio": mix_t}, "query": {"audio": qry_t}}
-            out = model(batch)
-            est = out["estimates"]["target"]["audio"] if isinstance(out, dict) else out
+    qry_t = torch.from_numpy(np.ascontiguousarray(qry_arr.T)).unsqueeze(0).to(dev)  # (1, 2, Q)
 
-    if isinstance(est, (tuple, list)):
-        est = est[0]
-    est_np = est.squeeze(0).detach().float().cpu().numpy().T
+    _emit("Encoding query instrument (PaSST)", 0.25)
+    with contextlib.redirect_stdout(sys.stderr), torch.inference_mode():
+        w = model.query_encoder(qry_t)
+
+    # Memory-efficient Hann overlap-add chunked inference matching core/models/ebase.py
+    mix_t = torch.from_numpy(np.ascontiguousarray(mix_arr.T)).unsqueeze(0)  # (1, 2, T)
+    n_samples = mix_t.shape[-1]
+
+    chunk_size_s = 6.0
+    chunk_size = int(round(chunk_size_s * target_sr))
+    hop_size_s = float(os.environ.get("BANQUET_HOP_S") or "4.0")
+    hop_size_s = max(0.25, min(hop_size_s, chunk_size_s - 1.5))
+    hop_size = int(round(hop_size_s * target_sr))
+    overlap = chunk_size - hop_size
+
+    pad_left = overlap
+    n_chunks = max(1, int(math.ceil((n_samples + overlap) / float(hop_size))))
+    padded_len = (n_chunks - 1) * hop_size + chunk_size
+    tail_pad = max(0, padded_len - (pad_left + n_samples + overlap))
+    pad_right = overlap + tail_pad
+
+    pad_mode = "reflect" if n_samples > max(pad_left, pad_right) else "constant"
+    padded = F.pad(mix_t, (pad_left, pad_right), mode=pad_mode)
+
+    window_cpu = torch.hann_window(chunk_size, periodic=True, dtype=torch.float32)
+    window_dev = window_cpu.to(dev)
+    out_acc = torch.zeros((2, padded_len), dtype=torch.float32)
+    norm_acc = torch.zeros((padded_len,), dtype=torch.float32)
+
+    with torch.inference_mode():
+        for i in range(n_chunks):
+            _emit(f"Running Banquet ({i + 1}/{n_chunks})", 0.25 + 0.60 * ((i + 1) / n_chunks))
+            start = i * hop_size
+            end = start + chunk_size
+            chunk_t = padded[:, :, start:end].to(dev)
+            x = model.stft(chunk_t)
+            z = model.band_split(x)
+            q = model.tf_model(z)
+            q = torch.permute(q, (0, 3, 1, 2))
+            q = model.film(q, w)
+            q = torch.permute(q, (0, 2, 3, 1))
+            m = model.mask_estim(q)
+            s = model.mask(x, m).reshape(x.shape)
+            est_chunk = model.istft(s, chunk_size)
+            est_weighted = (est_chunk.squeeze(0).float() * window_dev).cpu()
+            out_acc[:, start:end] += est_weighted
+            norm_acc[start:end] += window_cpu
+
+    out_slice = out_acc[:, pad_left : pad_left + n_samples]
+    norm_slice = norm_acc[pad_left : pad_left + n_samples].clamp(min=1e-8)
+    est_np = (out_slice / norm_slice).numpy().T
     est_stereo = _to_stereo(est_np)
     return est_stereo, target_sr
 

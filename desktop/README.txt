@@ -27,6 +27,41 @@ re-running model separation, it:
 Toggle it live at any time while preserving the playhead position and playing
 state; cached dynamic results are reused immediately on re-enable.
 
+Scan Sub-Instruments (right-click any box)
+------------------------------------------
+Right-click a single oscilloscope box and click "Scan Sub-Instruments..." to
+split mixed stems into individual instruments without extra installs:
+  - Runs pure-NumPy NMF timbre discovery on the selected stem to find 2-4
+    distinct sub-instruments (configurable max components)
+  - Generates a 3-second isolated audio preview snippet for each candidate
+    with inline rename controls
+  - Supports cross-box bleed recovery across donor boxes (defaults to
+    Other/Guitar/Piano family) with 100% additive subtraction so summing all
+    stems still reconstructs the mix
+  - Caches extractions automatically under cache/stage2/ and reapplies them on
+    reload (scoped cleanly to raw vs. dynamic base modes)
+  - Optionally hands off selected 3-second snippets to Stage-2 Neural Banquet
+    mode when installed, chaining sequential extractions on cleaned residuals
+
+AI Director (Ctrl+K)
+--------------------
+Click "AI Director..." in the toolbar or press Ctrl+K to open the floating
+AI Director dialog. It uses CLI-first integration with OpenCode, Junie CLI,
+Gemini CLI, Claude Code CLI, Codex CLI, or any custom CLI command, plus an
+optional OpenAI-compatible HTTP API (e.g. local Ollama).
+
+Only compact numerical song metadata (stem names, RMS/peak levels, coarse
+spectral centroid, section energy, and current playhead/style state — never
+raw audio) is sent to the selected provider.
+
+Key capabilities:
+  - Live per-stem or global oscilloscope styling (render mode, palette, glow,
+    trails, beat background intensity, grid columns, box ordering)
+  - Mix and transport control (mute/solo stems, seek to timestamps)
+  - Timed visual cue sheets that automatically switch styles across song
+    sections during playback (with one-click Clear Cues)
+  - Optional Stage-2 Banquet instrument extraction launch when installed
+
 Audio output hot-switching (Windows)
 ------------------------------------
 desktop\player.py and desktop\ui.py poll the Windows default audio output

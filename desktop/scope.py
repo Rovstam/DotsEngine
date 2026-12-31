@@ -157,6 +157,7 @@ class ScopeGrid(QWidget):
     order_changed = Signal(list)
     stem_mute_requested = Signal(int, bool)
     stem_solo_requested = Signal(int, bool)
+    scan_sub_instruments_requested = Signal(int)
     status_message = Signal(str)
 
     def __init__(self, parent=None):
@@ -364,6 +365,27 @@ class ScopeGrid(QWidget):
         self.status_message.emit("Reset box order to default.")
         self.update()
 
+    def set_box_order(self, order: list[int]) -> None:
+        n = len(self._tracers)
+        if n == 0:
+            return
+        valid: list[int] = []
+        seen: set[int] = set()
+        for idx in order:
+            if 0 <= idx < n and idx not in seen:
+                seen.add(idx)
+                valid.append(idx)
+        for idx in self._order:
+            if 0 <= idx < n and idx not in seen:
+                seen.add(idx)
+                valid.append(idx)
+        for idx in range(n):
+            if idx not in seen:
+                valid.append(idx)
+        self._order = valid
+        self.order_changed.emit(self.box_order())
+        self.update()
+
     def box_style(self, stem_idx: int) -> BoxStyle:
         if 0 <= stem_idx < len(self._styles):
             return self._styles[stem_idx].clone()
@@ -561,6 +583,7 @@ class ScopeGrid(QWidget):
             dlg.solo_toggled.connect(self.stem_solo_requested.emit)
             dlg.group_solo_toggled.connect(self._on_group_solo_toggled)
             dlg.clear_selection_requested.connect(self.clear_selection)
+            dlg.scan_sub_instruments_requested.connect(self.scan_sub_instruments_requested.emit)
             dlg.dialog_closed.connect(self._on_options_closed)
             self._options_dialog = dlg
         return self._options_dialog

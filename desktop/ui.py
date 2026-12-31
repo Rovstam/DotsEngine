@@ -34,9 +34,13 @@ import cache
 import config
 import db
 import dynamic
+import llm_director
+import llm_ui
 import scan
 import stage2
 import stage2_ui
+import sub_instruments
+import sub_instruments_ui
 from player import Player, default_output_endpoint_id, refresh_audio_backend
 from scope import ScopeGrid
 
@@ -70,6 +74,10 @@ DEFAULT_SETTINGS = {
     "deformer_overlap": config.SCAN_OVERLAP,
     "scan_threads": config.SCAN_THREADS,
     "dynamic_stems": config.DYNAMIC_STEMS_DEFAULT,
+    "llm_provider": config.LLM_PROVIDER_DEFAULT,
+    "llm_model": config.LLM_MODEL_DEFAULT,
+    "llm_custom_cmd": config.LLM_CUSTOM_CMD_DEFAULT,
+    "llm_http_base_url": config.LLM_HTTP_BASE_URL_DEFAULT,
 }
 
 
@@ -88,6 +96,10 @@ def load_settings() -> dict:
         graphics_quality = raw.get("graphics_quality", DEFAULT_SETTINGS["graphics_quality"])
         if graphics_quality not in config.GRAPHICS_QUALITY_PRESETS:
             graphics_quality = config.GRAPHICS_QUALITY_DEFAULT
+        valid_llm_providers = {key for key, _label in config.LLM_PROVIDERS}
+        llm_provider = str(raw.get("llm_provider", DEFAULT_SETTINGS["llm_provider"]) or "").strip()
+        if llm_provider not in valid_llm_providers:
+            llm_provider = config.LLM_PROVIDER_DEFAULT
         return {
             "model_name": model_name,
             "scope_columns": min(
@@ -110,6 +122,13 @@ def load_settings() -> dict:
                 config.SCAN_THREADS_MAX,
             ),
             "dynamic_stems": bool(raw.get("dynamic_stems", DEFAULT_SETTINGS["dynamic_stems"])),
+            "llm_provider": llm_provider,
+            "llm_model": str(raw.get("llm_model", DEFAULT_SETTINGS["llm_model"]) or "").strip(),
+            "llm_custom_cmd": str(raw.get("llm_custom_cmd", DEFAULT_SETTINGS["llm_custom_cmd"]) or "").strip(),
+            "llm_http_base_url": (
+                str(raw.get("llm_http_base_url", DEFAULT_SETTINGS["llm_http_base_url"]) or "").strip()
+                or config.LLM_HTTP_BASE_URL_DEFAULT
+            ),
         }
     except (TypeError, ValueError, AttributeError):
         log.exception("settings file has invalid values, using defaults: %s", config.SETTINGS_PATH)
@@ -242,6 +261,11 @@ class SettingsDialog(QDialog):
         self.setWindowTitle("Settings")
         self._model_name = settings.get("model_name", config.MODEL_NAME)
         self._dynamic_stems = bool(settings.get("dynamic_stems", config.DYNAMIC_STEMS_DEFAULT))
+        self._extra_settings = {
+            k: settings[k]
+            for k in ("llm_provider", "llm_model", "llm_custom_cmd", "llm_http_base_url")
+            if k in settings
+        }
         form = QFormLayout(self)
         self.columns = QSpinBox()
         self.columns.setRange(config.SCOPE_COLUMNS_MIN, config.SCOPE_COLUMNS_MAX)
@@ -302,6 +326,7 @@ class SettingsDialog(QDialog):
             "deformer_overlap": float(self.overlap.currentData()),
             "scan_threads": self.threads.value(),
             "dynamic_stems": self._dynamic_stems,
+            **self._extra_settings,
         }
 
 
@@ -319,8 +344,13 @@ class MainWindow(QMainWindow):
         self._raw_song = None
         self._dynamic_result = None
         self._dynamic_worker = None
+        self._subinst_worker = None
         self._stage2_job = None
+        self._stage2_queue: list[dict] = []
         self._stage2_extractions: list[stage2.Stage2Extraction] = []
+        self._llm_dialog: llm_ui.LLMDirectorDialog | None = None
+        self._visual_cues = llm_director.VisualCueTrack()
+        self._active_cue_idx: int = -1
         self.player = None
         self.job = None
         self._loader = None
@@ -395,6 +425,11 @@ class MainWindow(QMainWindow):
             "Extract a specific instrument out of a stem using a reference clip (Stage-2 Banquet)."
         )
 
+        self.ai_btn = self._button("AI Director...", self.open_ai_director)
+        self.ai_btn.setToolTip(
+            "Open AI Director (Ctrl+K) — style scopes, choreograph cues, or control mix via OpenCode, Junie, or any LLM CLI."
+        )
+
         self.title_label = QLabel("No song loaded")
         self.title_label.setStyleSheet("font-weight: bold;")
         self.time_label = QLabel("00:00 / 00:00")
@@ -406,6 +441,7 @@ class MainWindow(QMainWindow):
             self.model_combo,
             self.dynamic_check,
             self.extract_btn,
+            self.ai_btn,
             self.rescan_btn,
         ):
             top.addWidget(w)
@@ -436,6 +472,7 @@ class MainWindow(QMainWindow):
         )
         self.scope.stem_mute_requested.connect(self._on_scope_mute_requested)
         self.scope.stem_solo_requested.connect(self._on_scope_solo_requested)
+        self.scope.scan_sub_instruments_requested.connect(self.open_scan_sub_instruments)
         self.scope.status_message.connect(lambda msg: self.status.showMessage(msg))
         root.addWidget(self.scope, 1)
 
@@ -520,7 +557,12 @@ class MainWindow(QMainWindow):
             self.scope.set_stem_states(self._mute, self._solo)
 
     def _sync_model_controls(self):
-        busy = self._busy or self.job is not None or self._stage2_job is not None
+        busy = (
+            self._busy
+            or self.job is not None
+            or self._stage2_job is not None
+            or self._subinst_worker is not None
+        )
         self.model_combo.setEnabled(not busy)
         self.dynamic_check.setEnabled(not busy)
         if hasattr(self, "extract_btn"):
@@ -612,6 +654,11 @@ class MainWindow(QMainWindow):
             self.cancel_scan()
         elif self._stage2_job is not None:
             self.cancel_stage2()
+        elif self._subinst_worker is not None and self._subinst_worker.isRunning():
+            self._subinst_worker.cancel()
+            self.cancel_btn.setEnabled(False)
+            self.scan_label.setText("Cancelling sub-instrument isolation...")
+            self.status.showMessage("Cancelling sub-instrument isolation...")
         elif self._dynamic_worker is not None and self._dynamic_worker.isRunning():
             self._dynamic_worker.cancel()
             self.cancel_btn.setEnabled(False)
@@ -744,19 +791,23 @@ class MainWindow(QMainWindow):
                 log.warning("could not load cached Stage-2 extraction %s", key, exc_info=True)
         return loaded
 
+    def _apply_stage2_for_mode(self, base_song: cache.Song, base_mode: str) -> tuple[cache.Song, bool]:
+        matching = [e for e in self._stage2_extractions if e.base_mode == base_mode]
+        if not matching:
+            return base_song, False
+        return stage2.apply_stage2_to_song(base_song, matching), True
+
     def _on_loaded(self, payload):
         kind, data = payload
         if kind == "cached":
             self._raw_song = data
             self._dynamic_result = None
+            self._stage2_queue.clear()
             self._stage2_extractions = self._load_cached_stage2(data)
-            display_song = (
-                stage2.apply_stage2_to_song(data, self._stage2_extractions)
-                if self._stage2_extractions
-                else data
-            )
-            self._set_song(display_song, preserve_transport=False)
-            if self.settings.get("dynamic_stems", False) and not self._stage2_extractions:
+            raw_exts = [e for e in self._stage2_extractions if e.base_mode == "raw"]
+            dyn_exts = [e for e in self._stage2_extractions if e.base_mode == "dynamic"]
+            if self.settings.get("dynamic_stems", False) and (not raw_exts or dyn_exts):
+                self._set_song(data, preserve_transport=False)
                 self._busy = True
                 self._sync_model_controls()
                 has_dyn_cache = cache.is_dynamic_complete(data.sha, model=data.model)
@@ -779,17 +830,22 @@ class MainWindow(QMainWindow):
                         f"Loaded {len(data.stems)} stems from cache — analyzing dynamic stems in background (you can press Play now)..."
                     )
                 self._start_dynamic(data, preserve_transport=True)
-            else:
+            elif raw_exts:
+                display_song = stage2.apply_stage2_to_song(data, raw_exts)
+                self._set_song(display_song, preserve_transport=False, is_derived=True)
                 self._busy = False
                 self._hide_activity()
                 self._sync_model_controls()
-                if self._stage2_extractions:
-                    names = ", ".join(ext.instrument_name for ext in self._stage2_extractions)
-                    self.status.showMessage(
-                        f"Loaded from cache ({data.model} + Stage-2: {names}): {data.title}"
-                    )
-                else:
-                    self.status.showMessage(f"Loaded from cache ({data.model}, no model run): {data.title}")
+                names = ", ".join(ext.instrument_name for ext in raw_exts)
+                self.status.showMessage(
+                    f"Loaded from cache ({data.model} + Stage-2: {names}): {data.title}"
+                )
+            else:
+                self._set_song(data, preserve_transport=False)
+                self._busy = False
+                self._hide_activity()
+                self._sync_model_controls()
+                self.status.showMessage(f"Loaded from cache ({data.model}, no model run): {data.title}")
         elif kind == "scan":
             path, sha, duration, model_name = data
             self._begin_scan(path, sha, duration, model_name)
@@ -818,8 +874,12 @@ class MainWindow(QMainWindow):
                 and self._dynamic_result.song.sha == self._raw_song.sha
                 and self._dynamic_result.song.model == self._raw_song.model
             ):
-                self._set_song(self._dynamic_result.song, preserve_transport=True)
-                self.status.showMessage(self._dynamic_result.summary())
+                display_song, has_s2 = self._apply_stage2_for_mode(self._dynamic_result.song, "dynamic")
+                self._set_song(display_song, preserve_transport=True, is_derived=has_s2)
+                msg = self._dynamic_result.summary()
+                if has_s2:
+                    msg = f"{msg} + Stage-2"
+                self.status.showMessage(msg)
             else:
                 self._busy = True
                 self._sync_model_controls()
@@ -842,10 +902,16 @@ class MainWindow(QMainWindow):
                     self.status.showMessage(f"Analyzing dynamic stems for {self._raw_song.title}...")
                 self._start_dynamic(self._raw_song, preserve_transport=True)
         else:
-            self._set_song(self._raw_song, preserve_transport=True)
-            self.status.showMessage(
-                f"Showing {len(self._raw_song.stems)} default stems from {self._raw_song.model}."
-            )
+            display_song, has_s2 = self._apply_stage2_for_mode(self._raw_song, "raw")
+            self._set_song(display_song, preserve_transport=True, is_derived=has_s2)
+            if has_s2:
+                self.status.showMessage(
+                    f"Showing {len(display_song.stems)} stems ({self._raw_song.model} + Stage-2)."
+                )
+            else:
+                self.status.showMessage(
+                    f"Showing {len(self._raw_song.stems)} default stems from {self._raw_song.model}."
+                )
 
     def _on_dynamic_done(self, payload):
         kind, data, preserve_transport = payload
@@ -872,16 +938,20 @@ class MainWindow(QMainWindow):
                 return
             self._dynamic_result = data
             if self.settings.get("dynamic_stems", False):
-                self._set_song(data.song, preserve_transport=preserve_transport)
+                display_song, has_s2 = self._apply_stage2_for_mode(data.song, "dynamic")
+                self._set_song(display_song, preserve_transport=preserve_transport, is_derived=has_s2)
                 self._sync_model_controls()
                 msg = data.summary()
+                if has_s2:
+                    msg = f"{msg} + Stage-2"
                 if data.from_cache:
                     msg = f"{msg} (loaded from cache)"
                 elif data.saved_to_cache:
                     msg = f"{msg} (saved to cache)"
                 self.status.showMessage(msg)
             else:
-                self._set_song(self._raw_song, preserve_transport=preserve_transport)
+                display_song, has_s2 = self._apply_stage2_for_mode(self._raw_song, "raw")
+                self._set_song(display_song, preserve_transport=preserve_transport, is_derived=has_s2)
                 self._sync_model_controls()
         else:
             log.error("dynamic stems analysis failed:\n%s", data)
@@ -896,20 +966,26 @@ class MainWindow(QMainWindow):
                 "Dynamic stems analysis failed; showing raw stems. Details in dotsengine-deformer.log."
             )
 
-    def _set_song(self, song, *, preserve_transport: bool = False):
+    def _set_song(self, song, *, preserve_transport: bool = False, is_derived: bool = False):
         prev_pos = self.player.position() if (preserve_transport and self.player is not None) else 0
         was_playing = bool(self.player.playing) if (preserve_transport and self.player is not None) else False
         if self.player is not None:
             self.player.close()
             self.player = None
         is_dynamic_song = self._dynamic_result is not None and song is self._dynamic_result.song
-        if not is_dynamic_song:
+        if not is_dynamic_song and not is_derived:
+            prev_sha = self._raw_song.sha if self._raw_song is not None else None
             self._raw_song = song
             if self._dynamic_result is not None and (
                 self._dynamic_result.song.sha != song.sha
                 or self._dynamic_result.song.model != song.model
             ):
                 self._dynamic_result = None
+            if prev_sha != song.sha:
+                self._visual_cues.clear()
+                self._active_cue_idx = -1
+                if self._llm_dialog is not None:
+                    self._llm_dialog.set_cue_count(0)
         self.song = song
         self._rebuild_stem_controls(song.stems)
         self._audio_endpoint_id = default_output_endpoint_id()
@@ -934,7 +1010,12 @@ class MainWindow(QMainWindow):
             stereos=song.stereo,
             raw_names=song.stems,
         )
-        tag = f"{song.model} / {len(song.stems)} dynamic" if is_dynamic_song else song.model
+        if is_dynamic_song:
+            tag = f"{song.model} / {len(song.stems)} dynamic"
+        elif is_derived:
+            tag = f"{song.model} + Stage-2"
+        else:
+            tag = song.model
         self.title_label.setText(f"{song.title} [{tag}]")
         self.setWindowTitle(f"{config.APP_NAME} - {song.title} [{tag}]")
         self.play_btn.setEnabled(self.player is not None)
@@ -1189,6 +1270,249 @@ class MainWindow(QMainWindow):
             return
         self.status.showMessage(f"Extracting {inst_name} from {source_stem} using Banquet...")
 
+    def _pause_for_preview(self):
+        if self.player is not None and self.player.playing:
+            self.player.toggle()
+            self._refresh_transport(self.player.position())
+
+    def open_scan_sub_instruments(self, stem_idx: int):
+        if (
+            self.song is None
+            or self._raw_song is None
+            or self._busy
+            or self.job is not None
+            or self._stage2_job is not None
+            or self._subinst_worker is not None
+        ):
+            return
+        if not (0 <= stem_idx < len(self.song.stems)):
+            return
+
+        active_song = self.song
+        source_stem = active_song.stems[stem_idx]
+        source_label = config.stem_label(source_stem)
+        source_stereo = active_song.stereo[stem_idx]
+        base_mode = (
+            "dynamic"
+            if (
+                self._dynamic_result is not None
+                and self.settings.get("dynamic_stems", False)
+            )
+            else "raw"
+        )
+        self.scope.close_options_dialog()
+
+        dlg = sub_instruments_ui.ScanSubInstrumentsDialog(
+            source_stem=source_stem,
+            source_label=source_label,
+            source_stereo=source_stereo,
+            sr=active_song.sr,
+            all_stems=active_song.stems,
+            on_preview_start=self._pause_for_preview,
+            auto_start=True,
+            parent=self,
+        )
+        if not dlg.exec():
+            return
+
+        vals = dlg.values()
+        discovery = vals["discovery"]
+        selected = vals["selected"]
+        donor_stems = vals["donor_stems"]
+        mode = vals["mode"]
+        if discovery is None or not selected:
+            return
+
+        stem_stereos = {
+            name: active_song.stereo[i]
+            for i, name in enumerate(active_song.stems)
+            if name in donor_stems
+        }
+
+        if mode == "nmf":
+            worker = sub_instruments_ui.CrossBoxNmfThread(
+                sha=self._raw_song.sha,
+                model_name=self._raw_song.model,
+                discovery=discovery,
+                stem_stereos=stem_stereos,
+                selected=selected,
+                donor_stems=donor_stems,
+                base_mode=base_mode,
+                parent=self,
+            )
+            worker.progress.connect(self._on_subinst_nmf_progress)
+            worker.result.connect(self._on_subinst_nmf_done)
+            self._subinst_worker = worker
+            self._busy = True
+            self._sync_model_controls()
+            self._show_activity(
+                f"Isolating sub-instruments from {source_label}...",
+                fraction=0.0,
+                cancellable=True,
+                cancel_text="Cancel",
+            )
+            worker.start()
+            return
+
+        # Banquet cross-box queue
+        cand_map = {c.index: c for c in discovery.candidates}
+        queue: list[dict] = []
+        for cand_idx, inst_name in selected:
+            cand = cand_map.get(cand_idx)
+            if cand is None:
+                continue
+            clip = cand.preview_stereo
+            min_frames = int(round(active_song.sr * 0.25))
+            if clip.shape[0] < min_frames:
+                if clip.shape[0] == 0:
+                    continue
+                import numpy as np
+                pad = np.zeros((min_frames - clip.shape[0], clip.shape[1]), dtype=np.float32)
+                clip = np.concatenate([clip, pad], axis=0)
+            try:
+                q_path = stage2.save_reference_clip(
+                    clip,
+                    active_song.sr,
+                    0.0,
+                    clip.shape[0] / float(active_song.sr),
+                    f"{inst_name} query",
+                )
+                q_sha = cache.file_sha256(q_path)
+            except Exception as exc:
+                log.exception("could not save Banquet preview query clip for %s", inst_name)
+                self.status.showMessage(f"Query clip error for {inst_name}: {exc}")
+                return
+            queue.append(
+                {
+                    "sha": self._raw_song.sha,
+                    "model_name": self._raw_song.model,
+                    "source_stem": source_stem,
+                    "donor_stereos": dict(stem_stereos),
+                    "sr": int(active_song.sr),
+                    "query_path": q_path,
+                    "query_sha": q_sha,
+                    "instrument_name": inst_name,
+                    "base_mode": base_mode,
+                }
+            )
+        if not queue:
+            self.status.showMessage("No valid preview clips available for Banquet extraction.")
+            return
+        self._stage2_queue = queue
+        self._start_next_crossbox_banquet()
+
+    def _on_subinst_nmf_progress(self, fraction: float, stage: str):
+        if self._subinst_worker is None or self._subinst_worker.is_cancelled():
+            return
+        pct = int(min(max(fraction, 0.0), 1.0) * 100)
+        self._show_activity(
+            f"Sub-instruments: {stage} ({pct}%)",
+            fraction=fraction,
+            cancellable=True,
+            cancel_text="Cancel",
+        )
+
+    def _on_subinst_nmf_done(self, payload):
+        kind, data = payload
+        self._subinst_worker = None
+        self._busy = False
+        self._hide_activity()
+        self._sync_model_controls()
+        if kind == "cancelled":
+            self.status.showMessage("Sub-instrument isolation cancelled.")
+            return
+        if kind != "ok":
+            log.error("sub-instrument NMF isolation failed: %s", data)
+            self.status.showMessage(f"Sub-instrument isolation failed: {data}")
+            return
+        if self._raw_song is None:
+            return
+        keys, results, donor_stems, base_mode = data
+        loaded: list[stage2.Stage2Extraction] = []
+        for key in keys:
+            try:
+                loaded.append(stage2.load_stage2_extraction(self._raw_song.sha, key, model=self._raw_song.model))
+            except Exception:
+                log.exception("failed to load saved cross-box extraction %s", key)
+        if not loaded:
+            self.status.showMessage("Could not load isolated sub-instruments from cache.")
+            return
+        loaded_keys = {e.key for e in loaded}
+        self._stage2_extractions = [e for e in self._stage2_extractions if e.key not in loaded_keys]
+        self._stage2_extractions.extend(loaded)
+        base_song = (
+            self._dynamic_result.song
+            if (
+                base_mode == "dynamic"
+                and self._dynamic_result is not None
+                and self.settings.get("dynamic_stems", False)
+            )
+            else self._raw_song
+        )
+        matching = [e for e in self._stage2_extractions if e.base_mode == base_mode]
+        combined = stage2.apply_stage2_to_song(base_song, matching)
+        self._set_song(combined, preserve_transport=True, is_derived=True)
+        names = ", ".join(r.instrument_name for r in results)
+        donors = ", ".join(config.stem_label(d) for d in donor_stems)
+        self.status.showMessage(f"Isolated {names} across {donors} (saved to cache).")
+
+    def _start_next_crossbox_banquet(self):
+        while self._stage2_queue:
+            item = self._stage2_queue.pop(0)
+            donor_stereos = dict(item["donor_stereos"])
+            if self.song is not None:
+                refreshed: dict[str, object] = {}
+                for d, fallback in donor_stereos.items():
+                    if d in self.song.stems:
+                        refreshed[d] = self.song.stereo[self.song.stems.index(d)]
+                    elif f"{d}_residual" in self.song.stems:
+                        refreshed[d] = self.song.stereo[self.song.stems.index(f"{d}_residual")]
+                    else:
+                        refreshed[d] = fallback
+                donor_stereos = refreshed
+            donor_stems = tuple(donor_stereos.keys())
+            key = stage2.extraction_key(
+                item["instrument_name"],
+                item["source_stem"],
+                item["query_sha"],
+                backend="banquet_crossbox",
+                donor_stems=donor_stems,
+            )
+            if stage2.is_stage2_complete(item["sha"], key, model=item["model_name"]):
+                self._apply_stage2_key(key, item["instrument_name"], from_cache=True)
+                continue
+            job = stage2.CrossBoxBanquetJob(
+                sha=item["sha"],
+                model_name=item["model_name"],
+                source_stem=item["source_stem"],
+                donor_stereos=donor_stereos,
+                sr=item["sr"],
+                query_path=item["query_path"],
+                query_sha=item["query_sha"],
+                instrument_name=item["instrument_name"],
+                base_mode=item["base_mode"],
+                key=key,
+            )
+            self._stage2_job = job
+            self._busy = True
+            self._sync_model_controls()
+            self._show_activity(
+                f"Extracting {item['instrument_name']}: Starting Banquet...",
+                fraction=0.0,
+                cancellable=True,
+                cancel_text="Cancel",
+            )
+            try:
+                job.start()
+            except Exception as exc:
+                log.exception("could not start cross-box Banquet extraction")
+                self._fail_stage2(job, str(exc))
+                return
+            self.status.showMessage(
+                f"Extracting {item['instrument_name']} across {len(donor_stems)} stems using Banquet..."
+            )
+            return
+
     def _apply_stage2_key(self, key: str, inst_name: str, *, from_cache: bool = False):
         if self._raw_song is None:
             return
@@ -1200,8 +1524,18 @@ class MainWindow(QMainWindow):
             return
         self._stage2_extractions = [e for e in self._stage2_extractions if e.key != key]
         self._stage2_extractions.append(ext)
-        combined = stage2.apply_stage2_to_song(self._raw_song, self._stage2_extractions)
-        self._set_song(combined, preserve_transport=True)
+        base_song = (
+            self._dynamic_result.song
+            if (
+                ext.base_mode == "dynamic"
+                and self._dynamic_result is not None
+                and self.settings.get("dynamic_stems", False)
+            )
+            else self._raw_song
+        )
+        matching = [e for e in self._stage2_extractions if e.base_mode == ext.base_mode]
+        combined = stage2.apply_stage2_to_song(base_song, matching)
+        self._set_song(combined, preserve_transport=True, is_derived=True)
         suffix = " (loaded from cache)" if from_cache else " (saved to cache)"
         self.status.showMessage(f"Extracted {inst_name} from {ext.source_stem}{suffix}.")
 
@@ -1217,10 +1551,13 @@ class MainWindow(QMainWindow):
             self._hide_activity()
             job.finish()
             try:
+                if isinstance(job, stage2.CrossBoxBanquetJob):
+                    job.finalize_crossbox()
                 stage2.publish_stage2(job.temp_dir, job.sha, job.key, model=job.model_name, replace_existing=True)
             except Exception as exc:
                 log.exception("could not publish Stage-2 extraction")
                 cache.discard_temp(job.temp_dir)
+                self._stage2_queue.clear()
                 self._busy = False
                 self._sync_model_controls()
                 self.status.showMessage(f"Stage-2 result could not be saved: {exc}")
@@ -1228,6 +1565,8 @@ class MainWindow(QMainWindow):
             self._busy = False
             self._sync_model_controls()
             self._apply_stage2_key(job.key, job.instrument_name, from_cache=False)
+            if self._stage2_queue:
+                self._start_next_crossbox_banquet()
         elif kind == "cancelled":
             self.cancel_stage2()
         else:
@@ -1235,6 +1574,7 @@ class MainWindow(QMainWindow):
 
     def _fail_stage2(self, job: stage2.BanquetJob, text: str):
         self._stage2_job = None
+        self._stage2_queue.clear()
         self._hide_activity()
         self._busy = False
         self._sync_model_controls()
@@ -1244,6 +1584,7 @@ class MainWindow(QMainWindow):
         self.status.showMessage(f"Extraction failed: {first}")
 
     def cancel_stage2(self):
+        self._stage2_queue.clear()
         if self._stage2_job is None:
             return
         job = self._stage2_job
@@ -1273,6 +1614,9 @@ class MainWindow(QMainWindow):
         if self.player is not None:
             pos = self.player.position()
             self.scope.tick(pos, dt)
+            if self.song is not None and not self._visual_cues.is_empty():
+                t_s = pos / float(self.song.sr) if self.song.sr else 0.0
+                self._evaluate_visual_cues(t_s)
             self._refresh_transport(pos)
             if self.player.consume_ended():
                 self.status.showMessage("End of song.")
@@ -1345,6 +1689,263 @@ class MainWindow(QMainWindow):
         if hasattr(self, "scope"):
             self.scope.set_stem_states(self._mute, self._solo)
 
+    # ----- AI Director ---------------------------------------------------
+
+    def _current_llm_config(self) -> llm_director.LLMConfig:
+        return llm_director.LLMConfig(
+            provider=self.settings.get("llm_provider", config.LLM_PROVIDER_DEFAULT),
+            model=self.settings.get("llm_model", config.LLM_MODEL_DEFAULT),
+            custom_cmd=self.settings.get("llm_custom_cmd", config.LLM_CUSTOM_CMD_DEFAULT),
+            http_base_url=self.settings.get("llm_http_base_url", config.LLM_HTTP_BASE_URL_DEFAULT),
+            http_api_key=config.LLM_HTTP_API_KEY_DEFAULT,
+            timeout_s=float(config.LLM_TIMEOUT_S),
+        )
+
+    def _build_llm_context(self) -> tuple[dict, list[str]]:
+        if self.song is None:
+            return llm_director.summarize_song_for_llm(None), []
+        playhead_s = (
+            self.player.position() / float(self.song.sr)
+            if (self.player is not None and self.song.sr)
+            else 0.0
+        )
+        current_styles: dict[str, dict] = {}
+        for idx, stem in enumerate(self.song.stems):
+            st = self.scope.box_style(idx)
+            current_styles[stem] = {
+                "render_mode": st.render_mode,
+                "color_mode": st.color_mode,
+            }
+        ctx = llm_director.summarize_song_for_llm(
+            self.song,
+            playhead_s=playhead_s,
+            muted=self._mute,
+            soloed=self._solo,
+            current_styles=current_styles,
+        )
+        return ctx, list(self.song.stems)
+
+    def open_ai_director(self):
+        if self._llm_dialog is None:
+            dlg = llm_ui.LLMDirectorDialog(
+                llm_config=self._current_llm_config(),
+                context_provider=self._build_llm_context,
+                parent=self,
+            )
+            dlg.plan_ready.connect(self._apply_director_plan)
+            dlg.clear_cues_requested.connect(self._clear_visual_cues)
+            dlg.config_changed.connect(self._on_llm_config_changed)
+            dlg.dialog_closed.connect(self._on_llm_dialog_closed)
+            dlg.set_cue_count(len(self._visual_cues))
+            self._llm_dialog = dlg
+        self._llm_dialog.show()
+        self._llm_dialog.raise_()
+        self._llm_dialog.activateWindow()
+
+    def _on_llm_config_changed(self, patch: dict) -> None:
+        changed = False
+        for key in ("llm_provider", "llm_model", "llm_custom_cmd", "llm_http_base_url"):
+            if key in patch and self.settings.get(key) != patch[key]:
+                self.settings[key] = patch[key]
+                changed = True
+        if changed:
+            try:
+                save_settings(self.settings)
+            except OSError:
+                log.exception("could not save AI Director settings")
+
+    def _on_llm_dialog_closed(self) -> None:
+        self._llm_dialog = None
+
+    def _clear_visual_cues(self) -> None:
+        had_cues = not self._visual_cues.is_empty()
+        self._visual_cues.clear()
+        self._active_cue_idx = -1
+        if self._llm_dialog is not None:
+            self._llm_dialog.set_cue_count(0)
+            if had_cues:
+                self._llm_dialog.append_system_note("Cleared all visual cues.")
+        self.status.showMessage("AI Director cues cleared." if had_cues else "No active AI Director cues.")
+
+    def _evaluate_visual_cues(self, t_s: float) -> None:
+        if self.song is None or self._visual_cues.is_empty():
+            return
+        hit = self._visual_cues.cue_for_time(t_s)
+        if hit is None or hit[0] == self._active_cue_idx:
+            return
+        idx, cue = hit
+        self._active_cue_idx = idx
+        stem_to_idx = {name: i for i, name in enumerate(self.song.stems)}
+        for stem_name, patch in cue.styles.items():
+            s_idx = stem_to_idx.get(stem_name)
+            if s_idx is not None:
+                self.scope.update_boxes_fields([s_idx], patch)
+        label = cue.label or f"#{idx + 1}"
+        self.status.showMessage(f"AI Cue: {label}")
+        if self._llm_dialog is not None:
+            self._llm_dialog.set_cue_count(len(self._visual_cues), label)
+
+    def _start_banquet_from_director(self, action: dict) -> str:
+        if self.song is None or self._raw_song is None:
+            return "Skipped Banquet extraction (no song loaded)."
+        if self._busy or self.job is not None or self._stage2_job is not None:
+            return "Skipped Banquet extraction (another job is running)."
+        ready, reason = stage2.check_banquet_ready()
+        if not ready:
+            return f"Skipped Banquet extraction (Banquet unavailable: {reason})."
+        inst_name = str(action.get("instrument_name") or "Instrument").strip() or "Instrument"
+        source_stem = str(action.get("source_stem") or "")
+        if source_stem not in self._raw_song.stems:
+            return f"Skipped Banquet extraction (source stem '{source_stem}' not in raw stems)."
+        start_s = float(action.get("start_s") or 0.0)
+        end_s = float(action.get("end_s") or 0.0)
+        if end_s <= start_s:
+            return "Skipped Banquet extraction (invalid time range)."
+        src_idx = self._raw_song.stems.index(source_stem)
+        try:
+            query_path = stage2.save_reference_clip(
+                self._raw_song.stereo[src_idx],
+                self._raw_song.sr,
+                start_s,
+                end_s,
+                inst_name,
+            )
+            query_sha = cache.file_sha256(query_path)
+        except Exception as exc:
+            log.exception("could not prepare reference clip for AI Director Banquet extraction")
+            return f"Banquet extraction failed preparing clip: {exc}"
+        key = stage2.extraction_key(inst_name, source_stem, query_sha, backend="banquet")
+        if stage2.is_stage2_complete(self._raw_song.sha, key, model=self._raw_song.model):
+            self._apply_stage2_key(key, inst_name, from_cache=True)
+            return f"Loaded cached Banquet extraction '{inst_name}'."
+        input_path = cache.cache_dir(self._raw_song.sha, model=self._raw_song.model) / f"{source_stem}.flac"
+        if not input_path.is_file():
+            return f"Skipped Banquet extraction (missing cached stem {input_path.name})."
+        job = stage2.BanquetJob(
+            sha=self._raw_song.sha,
+            model_name=self._raw_song.model,
+            source_stem=source_stem,
+            input_path=input_path,
+            query_path=query_path,
+            query_sha=query_sha,
+            instrument_name=inst_name,
+            key=key,
+        )
+        self._stage2_job = job
+        self._busy = True
+        self._sync_model_controls()
+        self._show_activity(
+            f"Extracting {inst_name}: Starting Banquet...",
+            fraction=0.0,
+            cancellable=True,
+            cancel_text="Cancel",
+        )
+        try:
+            job.start()
+        except Exception as exc:
+            log.exception("could not start Banquet extraction from AI Director")
+            self._fail_stage2(job, str(exc))
+            return f"Banquet extraction failed: {exc}"
+        return f"Started Banquet extraction for '{inst_name}' from {source_stem} ({start_s:.1f}-{end_s:.1f}s)."
+
+    def _apply_director_plan(self, plan: llm_director.DirectorPlan) -> list[str]:
+        summaries: list[str] = []
+        stem_to_idx = (
+            {name: i for i, name in enumerate(self.song.stems)}
+            if self.song is not None
+            else {}
+        )
+        for action in plan.actions:
+            atype = action.get("type")
+            if atype == "set_box_style":
+                stem = action.get("stem")
+                idx = stem_to_idx.get(stem)
+                if idx is not None:
+                    self.scope.update_boxes_fields([idx], action.get("patch", {}))
+                    summaries.append(f"Styled {config.stem_label(stem)}")
+            elif atype == "apply_style_all":
+                if self.song is not None:
+                    self.scope.update_boxes_fields(
+                        list(range(len(self.song.stems))),
+                        action.get("patch", {}),
+                    )
+                    summaries.append("Styled all stems")
+            elif atype == "auto_presets":
+                if self.song is not None:
+                    self.scope.apply_instrument_presets()
+                    summaries.append("Applied auto instrument presets")
+            elif atype == "reorder_boxes":
+                if self.song is not None:
+                    req_order = [
+                        stem_to_idx[s] for s in action.get("order", []) if s in stem_to_idx
+                    ]
+                    if req_order:
+                        self.scope.set_box_order(req_order)
+                        summaries.append("Reordered boxes")
+            elif atype == "set_columns":
+                cols = int(action["columns"])
+                self.settings["scope_columns"] = cols
+                try:
+                    save_settings(self.settings)
+                except OSError:
+                    log.exception("could not save scope_columns setting")
+                self._apply_graphics_quality()
+                summaries.append(f"Set grid columns to {cols}")
+            elif atype == "set_mix":
+                if self.song is not None:
+                    if "mute" in action and isinstance(action["mute"], list):
+                        mute_set = set(action["mute"])
+                        for i, btn in enumerate(self._mute_btns):
+                            btn.blockSignals(True)
+                            btn.setChecked(self.song.stems[i] in mute_set)
+                            btn.blockSignals(False)
+                            if i < len(self._mute):
+                                self._mute[i] = self.song.stems[i] in mute_set
+                    if "solo" in action and isinstance(action["solo"], list):
+                        solo_set = set(action["solo"])
+                        for i, btn in enumerate(self._solo_btns):
+                            btn.blockSignals(True)
+                            btn.setChecked(self.song.stems[i] in solo_set)
+                            btn.blockSignals(False)
+                            if i < len(self._solo):
+                                self._solo[i] = self.song.stems[i] in solo_set
+                    self._apply_gains()
+                    summaries.append("Updated mix mute/solo")
+            elif atype == "seek":
+                if self.player is not None and self.song is not None:
+                    target_s = float(action["seconds"])
+                    target_pos = min(max(0, int(round(target_s * self.song.sr))), self.player.length)
+                    self.player.seek(target_pos)
+                    self._refresh_transport(target_pos)
+                    if not self._visual_cues.is_empty():
+                        self._active_cue_idx = -1
+                        self._evaluate_visual_cues(target_pos / float(self.song.sr) if self.song.sr else 0.0)
+                    summaries.append(f"Seeked to {target_s:.1f}s")
+            elif atype == "set_cues":
+                cues = [
+                    llm_director.VisualCue(**c) for c in action.get("cues", [])
+                ]
+                self._visual_cues.set_cues(cues)
+                self._active_cue_idx = -1
+                if self._llm_dialog is not None:
+                    self._llm_dialog.set_cue_count(len(self._visual_cues))
+                if self.player is not None and self.song is not None and not self._visual_cues.is_empty():
+                    t_s = self.player.position() / float(self.song.sr) if self.song.sr else 0.0
+                    self._evaluate_visual_cues(t_s)
+                summaries.append(f"Set {len(self._visual_cues)} visual cue(s)")
+            elif atype == "clear_cues":
+                self._clear_visual_cues()
+                summaries.append("Cleared visual cues")
+            elif atype == "extract_banquet":
+                summaries.append(self._start_banquet_from_director(action))
+
+        if summaries:
+            summary_text = "Applied: " + "; ".join(summaries)
+            if self._llm_dialog is not None:
+                self._llm_dialog.append_system_note(summary_text)
+            self.status.showMessage(summary_text)
+        return summaries
+
     # ----- settings, keys, drag and drop, close --------------------------
 
     def _apply_graphics_quality(self):
@@ -1388,6 +1989,10 @@ class MainWindow(QMainWindow):
             return
         if key == int(Qt.Key.Key_F) and event.modifiers() == Qt.KeyboardModifier.NoModifier:
             self.toggle_fullscreen()
+            event.accept()
+            return
+        if key == int(Qt.Key.Key_K) and bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            self.open_ai_director()
             event.accept()
             return
         if key == int(Qt.Key.Key_R) and event.modifiers() == Qt.KeyboardModifier.NoModifier:
@@ -1434,6 +2039,13 @@ class MainWindow(QMainWindow):
                 self.status.showMessage("Still loading the file; close again when it finishes.")
                 event.ignore()
                 return
+        if self._subinst_worker is not None and self._subinst_worker.isRunning():
+            self._subinst_worker.cancel()
+            if not self._subinst_worker.wait(30000):
+                log.warning("close postponed: sub-instrument isolation is still running")
+                self.status.showMessage("Still isolating sub-instruments; close again when it finishes.")
+                event.ignore()
+                return
         if self._dynamic_worker is not None and self._dynamic_worker.isRunning():
             self._dynamic_worker.cancel()
             if not self._dynamic_worker.wait(30000):
@@ -1444,6 +2056,9 @@ class MainWindow(QMainWindow):
         if self.player is not None:
             self.player.close()
             self.player = None
+        if self._llm_dialog is not None:
+            self._llm_dialog.close()
+            self._llm_dialog = None
         if hasattr(self, "scope"):
             self.scope.close_options_dialog()
         self._timer.stop()

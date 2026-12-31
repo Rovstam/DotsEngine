@@ -256,6 +256,10 @@ class TestSettingsAndArgs(unittest.TestCase):
             "deformer_overlap": 0.5,
             "scan_threads": 2,
             "dynamic_stems": False,
+            "llm_provider": "junie",
+            "llm_model": "test-model",
+            "llm_custom_cmd": "ollama run llama3",
+            "llm_http_base_url": "http://localhost:11434/v1",
         }
         ui.save_settings(custom)
         self.assertEqual(ui.load_settings(), custom)
