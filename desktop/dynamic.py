@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
@@ -20,6 +21,8 @@ class DynamicResult:
     song: cache.Song
     pruned: list[str]
     expanded: dict[str, list[str]]
+    from_cache: bool = False
+    saved_to_cache: bool = False
 
     def summary(self) -> str:
         n_stems = len(self.song.stems)
@@ -31,6 +34,37 @@ class DynamicResult:
         if self.expanded:
             parts.append(f"split {', '.join(self.expanded)}")
         return f"{n_stems} dynamic stems from {self.song.model} ({'; '.join(parts)})"
+
+
+def save_dynamic_cache(result: DynamicResult, *, replace_existing: bool = True) -> Path:
+    """Persist a DynamicResult into the model-scoped dynamic stem cache."""
+    final = cache.save_dynamic_stems(
+        result.song,
+        result.pruned,
+        result.expanded,
+        replace_existing=replace_existing,
+    )
+    result.saved_to_cache = True
+    return final
+
+
+def load_dynamic_cache(raw_song: cache.Song) -> DynamicResult | None:
+    """Load cached dynamic stems for raw_song if complete, else return None."""
+    if not cache.is_dynamic_complete(raw_song.sha, model=raw_song.model):
+        return None
+    song, pruned, expanded = cache.load_dynamic_stems(
+        raw_song.sha,
+        raw_song.path,
+        model=raw_song.model,
+        raw_song=raw_song,
+    )
+    return DynamicResult(
+        song=song,
+        pruned=pruned,
+        expanded=expanded,
+        from_cache=True,
+        saved_to_cache=True,
+    )
 
 
 def _rms(audio: np.ndarray) -> float:

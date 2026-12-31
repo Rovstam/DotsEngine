@@ -64,6 +64,7 @@ DEFAULT_SETTINGS = {
     "scope_window_ms": config.SCOPE_WINDOW_MS_DEFAULT,
     "scope_center": config.SCOPE_CENTER_DEFAULT,
     "scope_line_colors": config.SCOPE_COLORS_DEFAULT,
+    "graphics_quality": config.GRAPHICS_QUALITY_DEFAULT,
     "deformer_overlap": config.SCAN_OVERLAP,
     "scan_threads": config.SCAN_THREADS,
     "dynamic_stems": config.DYNAMIC_STEMS_DEFAULT,
@@ -82,6 +83,9 @@ def load_settings() -> dict:
         model_name = raw.get("model_name", DEFAULT_SETTINGS["model_name"])
         if model_name not in config.MODELS:
             model_name = config.MODEL_NAME
+        graphics_quality = raw.get("graphics_quality", DEFAULT_SETTINGS["graphics_quality"])
+        if graphics_quality not in config.GRAPHICS_QUALITY_PRESETS:
+            graphics_quality = config.GRAPHICS_QUALITY_DEFAULT
         return {
             "model_name": model_name,
             "scope_columns": min(
@@ -94,6 +98,7 @@ def load_settings() -> dict:
             ),
             "scope_center": bool(raw.get("scope_center", DEFAULT_SETTINGS["scope_center"])),
             "scope_line_colors": bool(raw.get("scope_line_colors", DEFAULT_SETTINGS["scope_line_colors"])),
+            "graphics_quality": graphics_quality,
             "deformer_overlap": min(
                 max(float(raw.get("deformer_overlap", DEFAULT_SETTINGS["deformer_overlap"])), 0.0),
                 0.75,
@@ -169,11 +174,44 @@ class DynamicThread(QThread):
 
     def run(self):
         try:
+            if cache.is_dynamic_complete(self.raw_song.sha, model=self.raw_song.model):
+                self.progress.emit(0.15, "Loading cached dynamic stems...")
+                try:
+                    res = dynamic.load_dynamic_cache(self.raw_song)
+                except Exception:
+                    log.warning(
+                        "failed to load cached dynamic stems for %s (%s); recomputing",
+                        self.raw_song.sha,
+                        self.raw_song.model,
+                        exc_info=True,
+                    )
+                    res = None
+                if self._cancelled.is_set():
+                    self.result.emit(("cancelled", None, self.preserve_transport))
+                    return
+                if res is not None:
+                    self.progress.emit(1.0, "Loaded from cache")
+                    self.result.emit(("ok", res, self.preserve_transport))
+                    return
+
             res = dynamic.build_dynamic_stems(
                 self.raw_song,
-                on_progress=lambda frac, stage: self.progress.emit(frac, stage),
+                on_progress=lambda frac, stage: self.progress.emit(frac * 0.95, stage),
                 cancel_check=self._cancelled.is_set,
             )
+            if self._cancelled.is_set():
+                raise dynamic.DynamicCancelled()
+            self.progress.emit(0.97, "Saving dynamic stems to cache...")
+            try:
+                dynamic.save_dynamic_cache(res, replace_existing=True)
+            except Exception:
+                log.warning(
+                    "could not save dynamic stems cache for %s (%s)",
+                    self.raw_song.sha,
+                    self.raw_song.model,
+                    exc_info=True,
+                )
+            self.progress.emit(1.0, "Done")
             self.result.emit(("ok", res, self.preserve_transport))
         except dynamic.DynamicCancelled:
             self.result.emit(("cancelled", None, self.preserve_transport))
@@ -214,6 +252,17 @@ class SettingsDialog(QDialog):
         self.center.setChecked(settings["scope_center"])
         self.colors = QCheckBox("Per-stem line colors")
         self.colors.setChecked(settings["scope_line_colors"])
+        self.graphics_quality = QComboBox()
+        self.graphics_quality.setToolTip(
+            "Adjusts visual effects and per-box graphics detail (gradients, antialiasing, "
+            "glow passes, beat background style, and waveform detail) without reducing frame rate. "
+            "High keeps all full effects."
+        )
+        for key, label in config.GRAPHICS_QUALITY_CHOICES:
+            self.graphics_quality.addItem(label, key)
+        gq_key = settings.get("graphics_quality", config.GRAPHICS_QUALITY_DEFAULT)
+        gq_idx = self.graphics_quality.findData(gq_key)
+        self.graphics_quality.setCurrentIndex(gq_idx if gq_idx >= 0 else 0)
         self.overlap = QComboBox()
         for val, label in config.SCAN_OVERLAP_CHOICES:
             self.overlap.addItem(label, val)
@@ -230,6 +279,7 @@ class SettingsDialog(QDialog):
         form.addRow("Window length", self.window_ms)
         form.addRow("", self.center)
         form.addRow("", self.colors)
+        form.addRow("Graphics quality", self.graphics_quality)
         form.addRow("DeFormer overlap", self.overlap)
         form.addRow("CPU threads", self.threads)
         buttons = QDialogButtonBox(
@@ -246,6 +296,7 @@ class SettingsDialog(QDialog):
             "scope_window_ms": self.window_ms.value(),
             "scope_center": self.center.isChecked(),
             "scope_line_colors": self.colors.isChecked(),
+            "graphics_quality": str(self.graphics_quality.currentData()),
             "deformer_overlap": float(self.overlap.currentData()),
             "scan_threads": self.threads.value(),
             "dynamic_stems": self._dynamic_stems,
@@ -284,7 +335,7 @@ class MainWindow(QMainWindow):
         self._rebuild_stem_controls(config.model_stems(self._selected_model()))
         self._init_db()
         self._timer = QTimer(self)
-        self._timer.setInterval(1000 // config.SCOPE_FPS)
+        self._apply_graphics_quality()
         self._timer.timeout.connect(self._on_tick)
         self._timer.start()
 
@@ -325,7 +376,8 @@ class MainWindow(QMainWindow):
         self.dynamic_check.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.dynamic_check.setChecked(bool(self.settings["dynamic_stems"]))
         self.dynamic_check.setToolTip(
-            "Auto-prune silent stems and split active stems (Drums Low/High, Other Harm/Perc, stereo L/C/R) without re-running separation."
+            "Toggle between cached Dynamic Stems (checked) and default model stems (unchecked). "
+            "Dynamic stems are saved to cache automatically so songs don't rescan every time."
         )
         self.dynamic_check.toggled.connect(self._on_dynamic_toggled)
 
@@ -371,6 +423,9 @@ class MainWindow(QMainWindow):
             self.settings["scope_center"],
             self.settings["scope_line_colors"],
         )
+        self.scope.stem_mute_requested.connect(self._on_scope_mute_requested)
+        self.scope.stem_solo_requested.connect(self._on_scope_solo_requested)
+        self.scope.status_message.connect(lambda msg: self.status.showMessage(msg))
         root.addWidget(self.scope, 1)
 
         self._bottom_panel = QWidget()
@@ -450,6 +505,8 @@ class MainWindow(QMainWindow):
             cell_layout.addWidget(solo)
             cell_layout.addStretch(1)
             self._stem_grid.addWidget(cell, row, col)
+        if hasattr(self, "scope"):
+            self.scope.set_stem_states(self._mute, self._solo)
 
     def _sync_model_controls(self):
         busy = self._busy or self.job is not None
@@ -668,15 +725,25 @@ class MainWindow(QMainWindow):
             if self.settings.get("dynamic_stems", False):
                 self._busy = True
                 self._sync_model_controls()
-                self._show_activity(
-                    f"{data.title}: Analyzing dynamic stems...",
-                    fraction=0.0,
-                    cancellable=True,
-                    cancel_text="Cancel dynamic",
-                )
-                self.status.showMessage(
-                    f"Loaded {len(data.stems)} stems from cache — analyzing dynamic stems in background (you can press Play now)..."
-                )
+                has_dyn_cache = cache.is_dynamic_complete(data.sha, model=data.model)
+                if has_dyn_cache:
+                    self._show_activity(
+                        f"{data.title}: Loading cached dynamic stems...",
+                        fraction=0.0,
+                        cancellable=True,
+                        cancel_text="Cancel dynamic",
+                    )
+                    self.status.showMessage(f"Loading cached dynamic stems for {data.title}...")
+                else:
+                    self._show_activity(
+                        f"{data.title}: Analyzing dynamic stems...",
+                        fraction=0.0,
+                        cancellable=True,
+                        cancel_text="Cancel dynamic",
+                    )
+                    self.status.showMessage(
+                        f"Loaded {len(data.stems)} stems from cache — analyzing dynamic stems in background (you can press Play now)..."
+                    )
                 self._start_dynamic(data, preserve_transport=True)
             else:
                 self._busy = False
@@ -716,18 +783,28 @@ class MainWindow(QMainWindow):
             else:
                 self._busy = True
                 self._sync_model_controls()
-                self._show_activity(
-                    f"{self._raw_song.title}: Analyzing dynamic stems...",
-                    fraction=0.0,
-                    cancellable=True,
-                    cancel_text="Cancel dynamic",
-                )
-                self.status.showMessage(f"Analyzing dynamic stems for {self._raw_song.title}...")
+                has_dyn_cache = cache.is_dynamic_complete(self._raw_song.sha, model=self._raw_song.model)
+                if has_dyn_cache:
+                    self._show_activity(
+                        f"{self._raw_song.title}: Loading cached dynamic stems...",
+                        fraction=0.0,
+                        cancellable=True,
+                        cancel_text="Cancel dynamic",
+                    )
+                    self.status.showMessage(f"Loading cached dynamic stems for {self._raw_song.title}...")
+                else:
+                    self._show_activity(
+                        f"{self._raw_song.title}: Analyzing dynamic stems...",
+                        fraction=0.0,
+                        cancellable=True,
+                        cancel_text="Cancel dynamic",
+                    )
+                    self.status.showMessage(f"Analyzing dynamic stems for {self._raw_song.title}...")
                 self._start_dynamic(self._raw_song, preserve_transport=True)
         else:
             self._set_song(self._raw_song, preserve_transport=True)
             self.status.showMessage(
-                f"Showing {len(self._raw_song.stems)} raw stems from {self._raw_song.model}."
+                f"Showing {len(self._raw_song.stems)} default stems from {self._raw_song.model}."
             )
 
     def _on_dynamic_done(self, payload):
@@ -757,7 +834,12 @@ class MainWindow(QMainWindow):
             if self.settings.get("dynamic_stems", False):
                 self._set_song(data.song, preserve_transport=preserve_transport)
                 self._sync_model_controls()
-                self.status.showMessage(data.summary())
+                msg = data.summary()
+                if data.from_cache:
+                    msg = f"{msg} (loaded from cache)"
+                elif data.saved_to_cache:
+                    msg = f"{msg} (saved to cache)"
+                self.status.showMessage(msg)
             else:
                 self._set_song(self._raw_song, preserve_transport=preserve_transport)
                 self._sync_model_controls()
@@ -805,7 +887,13 @@ class MainWindow(QMainWindow):
             except Exception as exc:
                 log.exception("audio output failed")
                 self.status.showMessage(f"Audio output failed: {exc}")
-        self.scope.set_song([config.stem_label(s) for s in song.stems], song.mono, song.sr)
+        self.scope.set_song(
+            [config.stem_label(s) for s in song.stems],
+            song.mono,
+            song.sr,
+            stereos=song.stereo,
+            raw_names=song.stems,
+        )
         tag = f"{song.model} / {len(song.stems)} dynamic" if is_dynamic_song else song.model
         self.title_label.setText(f"{song.title} [{tag}]")
         self.setWindowTitle(f"{config.APP_NAME} - {song.title} [{tag}]")
@@ -1041,6 +1129,18 @@ class MainWindow(QMainWindow):
             self._solo[i] = on
             self._apply_gains()
 
+    def _on_scope_mute_requested(self, i, on):
+        if 0 <= i < len(self._mute_btns):
+            self._mute_btns[i].setChecked(bool(on))
+        else:
+            self._on_mute(i, bool(on))
+
+    def _on_scope_solo_requested(self, i, on):
+        if 0 <= i < len(self._solo_btns):
+            self._solo_btns[i].setChecked(bool(on))
+        else:
+            self._on_solo(i, bool(on))
+
     def _apply_gains(self):
         any_solo = any(self._solo)
         gains = [
@@ -1049,8 +1149,21 @@ class MainWindow(QMainWindow):
         ]
         if self.player is not None and len(gains) == self.player.num_stems:
             self.player.set_gains(gains)
+        if hasattr(self, "scope"):
+            self.scope.set_stem_states(self._mute, self._solo)
 
     # ----- settings, keys, drag and drop, close --------------------------
+
+    def _apply_graphics_quality(self):
+        quality = self.settings.get("graphics_quality", config.GRAPHICS_QUALITY_DEFAULT)
+        self._timer.setInterval(1000 // config.SCOPE_FPS)
+        self.scope.set_settings(
+            self.settings["scope_columns"],
+            self.settings["scope_window_ms"],
+            self.settings["scope_center"],
+            self.settings["scope_line_colors"],
+            graphics_quality=quality,
+        )
 
     def open_settings(self):
         dialog = SettingsDialog(self.settings, self)
@@ -1063,12 +1176,7 @@ class MainWindow(QMainWindow):
                 self.status.showMessage(f"Settings applied, but not saved: {exc}")
             else:
                 self.status.showMessage("Scope settings saved.")
-            self.scope.set_settings(
-                self.settings["scope_columns"],
-                self.settings["scope_window_ms"],
-                self.settings["scope_center"],
-                self.settings["scope_line_colors"],
-            )
+            self._apply_graphics_quality()
 
     def keyPressEvent(self, event):
         if event.isAutoRepeat():
@@ -1077,6 +1185,10 @@ class MainWindow(QMainWindow):
         key = int(event.key())
         text = event.text()
         shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        if key == int(Qt.Key.Key_Escape) and self.scope.selected_stems():
+            self.scope.clear_selection()
+            event.accept()
+            return
         if key == int(Qt.Key.Key_Space):
             self.toggle_play()
             event.accept()
@@ -1137,5 +1249,7 @@ class MainWindow(QMainWindow):
         if self.player is not None:
             self.player.close()
             self.player = None
+        if hasattr(self, "scope"):
+            self.scope.close_options_dialog()
         self._timer.stop()
         event.accept()

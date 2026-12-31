@@ -252,6 +252,7 @@ class TestSettingsAndArgs(unittest.TestCase):
             "scope_window_ms": 50,
             "scope_center": False,
             "scope_line_colors": True,
+            "graphics_quality": "low",
             "deformer_overlap": 0.5,
             "scan_threads": 2,
             "dynamic_stems": False,
@@ -259,12 +260,13 @@ class TestSettingsAndArgs(unittest.TestCase):
         ui.save_settings(custom)
         self.assertEqual(ui.load_settings(), custom)
 
-        # Clamping and unknown model fallback
+        # Clamping and unknown model / graphics_quality fallback
         self.settings_path.write_text(
             json.dumps({
                 "model_name": "bogus_model",
                 "scope_columns": 999,
                 "scope_window_ms": -5,
+                "graphics_quality": "ultra_bogus",
                 "deformer_overlap": -1.0,
                 "scan_threads": 0,
             }),
@@ -274,6 +276,7 @@ class TestSettingsAndArgs(unittest.TestCase):
         self.assertEqual(loaded["model_name"], config.MODEL_NAME)
         self.assertEqual(loaded["scope_columns"], config.SCOPE_COLUMNS_MAX)
         self.assertEqual(loaded["scope_window_ms"], config.SCOPE_WINDOW_MS_MIN)
+        self.assertEqual(loaded["graphics_quality"], config.GRAPHICS_QUALITY_DEFAULT)
         self.assertEqual(loaded["deformer_overlap"], 0.0)
         self.assertEqual(loaded["scan_threads"], config.SCAN_THREADS_MIN)
 
@@ -566,6 +569,100 @@ class TestOffscreenUI(unittest.TestCase):
             self.assertTrue(window.scan_bar.isHidden())
             self.assertFalse(window._busy)
             self.assertIs(window.song, raw_song)
+
+    def test_main_window_dynamic_stems_loads_from_disk_cache_without_rescan(self):
+        import soundfile as sf
+        import dynamic
+
+        sha = "7" * 64
+        sr = 16000
+        n = sr // 2
+        t = np.arange(n, dtype=np.float32) / sr
+
+        def _stereo(l, r=None):
+            l_arr = np.asarray(l, dtype=np.float32)
+            r_arr = l_arr if r is None else np.asarray(r, dtype=np.float32)
+            return np.ascontiguousarray(np.stack((l_arr, r_arr), axis=-1), dtype=np.float32)
+
+        raw_map = {
+            "drums": _stereo(0.35 * np.sin(2.0 * np.pi * 70.0 * t) + 0.35 * np.sin(2.0 * np.pi * 3500.0 * t)),
+            "bass": _stereo(0.3 * np.sin(2.0 * np.pi * 110.0 * t)),
+            "other": _stereo(0.25 * np.sin(2.0 * np.pi * 330.0 * t)),
+            "vocals": np.zeros((n, 2), dtype=np.float32),
+            "guitar": _stereo(0.2 * np.sin(2.0 * np.pi * 440.0 * t)),
+            "piano": _stereo(0.2 * np.sin(2.0 * np.pi * 523.25 * t)),
+        }
+
+        t_raw = cache.new_temp_dir(sha, model="htdemucs_6s")
+        t_raw.mkdir(parents=True, exist_ok=True)
+        for name, arr in raw_map.items():
+            sf.write(str(t_raw / f"{name}.flac"), arr, sr, format="FLAC", subtype=config.FLAC_SUBTYPE)
+        (t_raw / config.META_FILE).write_text(
+            json.dumps({
+                "title": "Persistent Dynamic Song",
+                "stems": list(config.DEMUCS_6_STEMS),
+                "sample_rate": sr,
+                "duration_s": n / sr,
+            }),
+            encoding="utf-8",
+        )
+        cache.publish(t_raw, sha, model="htdemucs_6s")
+        raw_song = cache.load_song(sha, "persist.wav", model="htdemucs_6s")
+
+        settings = dict(ui.DEFAULT_SETTINGS)
+        settings["dynamic_stems"] = True
+        ui.save_settings(settings)
+
+        with (
+            mock.patch.object(player.sd, "OutputStream", _FakeOutputStream),
+            mock.patch.object(ui, "default_output_endpoint_id", return_value="spk-1"),
+        ):
+            # Window #1 computes dynamic stems once and persists them to disk cache
+            win1 = ui.MainWindow()
+            self.addCleanup(win1.close)
+            win1._on_loaded(("cached", raw_song))
+            self.assertTrue(win1._dynamic_worker.wait(10000))
+            for _ in range(50):
+                self._app.processEvents()
+                if not win1._busy:
+                    break
+            self.assertFalse(win1._busy)
+            self.assertTrue(cache.is_dynamic_complete(sha, model="htdemucs_6s"))
+            self.assertFalse(win1._dynamic_result.from_cache)
+            self.assertTrue(win1._dynamic_result.saved_to_cache)
+            expected_stems = win1.song.stems
+
+            # Window #2 (fresh instance, empty RAM cache) loads from disk without recomputing
+            with mock.patch.object(
+                dynamic,
+                "build_dynamic_stems",
+                side_effect=AssertionError("build_dynamic_stems must not be called on cache hit"),
+            ) as mock_build:
+                win2 = ui.MainWindow()
+                self.addCleanup(win2.close)
+                win2._on_loaded(("cached", raw_song))
+                self.assertTrue(win2._dynamic_worker.wait(10000))
+                for _ in range(50):
+                    self._app.processEvents()
+                    if not win2._busy:
+                        break
+                self.assertFalse(win2._busy)
+                mock_build.assert_not_called()
+                self.assertTrue(win2._dynamic_result.from_cache)
+                self.assertEqual(win2.song.stems, expected_stems)
+                self.assertIn("loaded from cache", win2.status.currentMessage().lower())
+
+                # Uncheck switches to default stems
+                win2.dynamic_check.setChecked(False)
+                self._app.processEvents()
+                self.assertEqual(win2.song.stems, config.DEMUCS_6_STEMS)
+                self.assertIn("default stems", win2.status.currentMessage().lower())
+
+                # Re-check switches right back to cached dynamic stems
+                win2.dynamic_check.setChecked(True)
+                self._app.processEvents()
+                self.assertEqual(win2.song.stems, expected_stems)
+                mock_build.assert_not_called()
 
 
 if __name__ == "__main__":

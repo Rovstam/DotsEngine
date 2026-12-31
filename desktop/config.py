@@ -139,6 +139,8 @@ DYNAMIC_STEREO_SIDE_RATIO = 0.25 # side/mid RMS ratio needed to attempt stereo L
 DYNAMIC_STFT_NFFT = 2048
 DYNAMIC_STFT_HOP = 512
 DYNAMIC_HPSS_KERNEL = 17
+DYNAMIC_CACHE_DIRNAME = "dynamic"
+DYNAMIC_CACHE_VERSION = 1
 
 DEFORMER_REPO_URL = "https://github.com/facebookresearch/DeFormer"
 DEFORMER_HF_BASE_URL = "https://huggingface.co/facebook/DeFormer/resolve/main"
@@ -237,12 +239,33 @@ PERIOD_MIN_HZ = 40.0
 PERIOD_MAX_HZ = 1000.0
 PERIOD_MIN_CORR = 0.3
 GAIN_ATTACK_S = 0.01
-GAIN_RELEASE_S = 2.0
-GAIN_FLOOR = 0.004
+GAIN_RELEASE_S = 0.45
+GAIN_FLOOR = 0.0005
 DISPLAY_PEAK = 0.9
+MIX_ENV_FLOOR = 0.015
+MIX_ENV_ATTACK_S = 0.04
+MIX_ENV_RELEASE_S = 0.80
+DYNAMICS_UPDATE_S = 0.045
+SPECTRUM_BANDS = 32
+PIANO_KEY_MIDI_MIN = 48  # C3
+PIANO_KEY_COUNT = 48     # 4 octaves: C3..B6 (covers shimmering high piano arpeggios)
+MAX_HIT_RIPPLES = 4
 LINE_COLOR = (216, 216, 216)
 LABEL_COLOR = (150, 150, 150)
 GRID_COLOR = (38, 38, 38)
+CELL_BORDER_COLOR = (56, 56, 56)
+CELL_HOVER_BORDER_COLOR = (130, 210, 255)
+CELL_ACTIVE_BORDER_COLOR = (255, 204, 92)
+CELL_SELECTED_BORDER_COLOR = (165, 130, 255)
+CELL_DRAG_TARGET_COLOR = (92, 235, 165)
+CELL_DRAG_GHOST_BG = (20, 24, 30, 205)
+CHROMESTHESIA_UPDATE_S = 0.05
+CHROMESTHESIA_SMOOTH_S = 0.12
+CHROMESTHESIA_FFT_SIZE = 2048
+CHROMESTHESIA_MIN_HZ = 40.0
+CHROMESTHESIA_MAX_HZ = 2400.0
+CHROMESTHESIA_MIN_RMS = 0.0008
+TRAIL_FRAMES = 3
 STEM_COLORS = (
     (255, 107, 107),  # drums
     (77, 171, 247),   # bass
@@ -266,3 +289,56 @@ SCOPE_WINDOW_MS_MIN = 5
 SCOPE_WINDOW_MS_MAX = 200
 SCOPE_CENTER_DEFAULT = True
 SCOPE_COLORS_DEFAULT = False
+
+GRAPHICS_QUALITY_DEFAULT = "high"
+GRAPHICS_QUALITY_CHOICES: tuple[tuple[str, str], ...] = (
+    ("high", "High (Full effects)"),
+    ("medium", "Medium (Balanced)"),
+    ("low", "Low (Fastest, light effects)"),
+)
+GRAPHICS_QUALITY_PRESETS: dict[str, dict] = {
+    "high": {
+        "fps": SCOPE_FPS,
+        "max_points": 800,
+        "antialiasing": True,
+        "gradients": True,
+        "glow_passes": 3,
+        "trail_frames": 3,
+        "max_ripples": 4,
+        "analysis_interval_s": 0.045,
+        "piano_halos": True,
+        "spark_tips": True,
+    },
+    "medium": {
+        "fps": SCOPE_FPS,
+        "max_points": 320,
+        "antialiasing": False,
+        "gradients": False,
+        "glow_passes": 2,
+        "trail_frames": 1,
+        "max_ripples": 2,
+        "analysis_interval_s": 0.075,
+        "piano_halos": False,
+        "spark_tips": False,
+    },
+    "low": {
+        "fps": SCOPE_FPS,
+        "max_points": 160,
+        "antialiasing": False,
+        "gradients": False,
+        "glow_passes": 1,
+        "trail_frames": 0,
+        "max_ripples": 1,
+        "analysis_interval_s": 0.11,
+        "piano_halos": False,
+        "spark_tips": False,
+    },
+}
+
+
+def graphics_preset(quality: str | None = None) -> dict:
+    """Return rendering preset dict for the requested graphics quality level."""
+    return GRAPHICS_QUALITY_PRESETS.get(
+        quality or GRAPHICS_QUALITY_DEFAULT,
+        GRAPHICS_QUALITY_PRESETS[GRAPHICS_QUALITY_DEFAULT],
+    )

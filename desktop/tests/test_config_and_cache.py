@@ -288,6 +288,92 @@ class TestCache(unittest.TestCase):
         self.assertTrue(cache.discard_temp(temp))
         self.assertFalse(temp.exists())
 
+    def test_dynamic_cache_round_trip_reuse_raw_and_rescan_invalidation(self):
+        import dynamic
+
+        sha = "9" * 64
+        sr = 16000
+        n = sr // 2
+        t = np.arange(n, dtype=np.float32) / sr
+
+        def _stereo(l, r=None):
+            l_arr = np.asarray(l, dtype=np.float32)
+            r_arr = l_arr if r is None else np.asarray(r, dtype=np.float32)
+            return np.ascontiguousarray(np.stack((l_arr, r_arr), axis=-1), dtype=np.float32)
+
+        raw_map = {
+            "drums": _stereo(0.35 * np.sin(2.0 * np.pi * 70.0 * t) + 0.35 * np.sin(2.0 * np.pi * 3500.0 * t)),
+            "bass": _stereo(0.3 * np.sin(2.0 * np.pi * 110.0 * t)),
+            "other": _stereo(0.25 * np.sin(2.0 * np.pi * 330.0 * t)),
+            "vocals": np.zeros((n, 2), dtype=np.float32),
+            "guitar": _stereo(0.2 * np.sin(2.0 * np.pi * 440.0 * t)),
+            "piano": _stereo(0.2 * np.sin(2.0 * np.pi * 523.25 * t)),
+        }
+
+        t_raw = cache.new_temp_dir(sha, model="htdemucs_6s")
+        t_raw.mkdir(parents=True, exist_ok=True)
+        for name, arr in raw_map.items():
+            sf.write(str(t_raw / f"{name}.flac"), arr, sr, format="FLAC", subtype=config.FLAC_SUBTYPE)
+        (t_raw / config.META_FILE).write_text(
+            json.dumps({
+                "title": "Dynamic Cache Song",
+                "stems": list(config.DEMUCS_6_STEMS),
+                "sample_rate": sr,
+                "duration_s": n / sr,
+            }),
+            encoding="utf-8",
+        )
+        cache.publish(t_raw, sha, model="htdemucs_6s")
+
+        raw_song = cache.load_song(sha, "dyn.wav", model="htdemucs_6s")
+        res = dynamic.build_dynamic_stems(raw_song)
+        self.assertIn("vocals", res.pruned)
+        self.assertIn("drums", res.expanded)
+        self.assertIn("bass", res.song.stems)
+
+        dyn_dir = cache.save_dynamic_stems(res.song, res.pruned, res.expanded)
+        self.assertTrue(cache.is_dynamic_complete(sha, model="htdemucs_6s"))
+        meta = json.loads((dyn_dir / config.META_FILE).read_text(encoding="utf-8"))
+        self.assertIn("bass", meta["reuse_raw"])
+        self.assertFalse((dyn_dir / "bass.flac").exists())
+        for sub in res.expanded["drums"]:
+            self.assertTrue((dyn_dir / f"{sub}.flac").is_file())
+            self.assertNotIn(sub, meta["reuse_raw"])
+
+        # Round-trip with raw_song in RAM and with raw_song=None
+        for pass_raw in (raw_song, None):
+            with self.subTest(pass_raw=pass_raw is not None):
+                loaded_song, pruned, expanded = cache.load_dynamic_stems(
+                    sha, "dyn.wav", model="htdemucs_6s", raw_song=pass_raw
+                )
+                self.assertEqual(loaded_song.stems, res.song.stems)
+                self.assertEqual(loaded_song.sr, res.song.sr)
+                self.assertEqual(pruned, res.pruned)
+                self.assertEqual(expanded, res.expanded)
+                for a, b in zip(loaded_song.stereo, res.song.stereo):
+                    self.assertEqual(a.shape, b.shape)
+                    np.testing.assert_allclose(a, b, atol=1e-4)
+
+        # Unsafe stem name in meta.json fails is_dynamic_complete
+        bad_meta = dict(meta)
+        bad_meta["stems"] = ["../escape"]
+        (dyn_dir / config.META_FILE).write_text(json.dumps(bad_meta), encoding="utf-8")
+        self.assertFalse(cache.is_dynamic_complete(sha, model="htdemucs_6s"))
+
+        # Incomplete dynamic folder is quarantined (not deleted) on save
+        (dyn_dir / "stray.txt").write_text("partial", encoding="utf-8")
+        cache.save_dynamic_stems(res.song, res.pruned, res.expanded)
+        quarantined = list(dyn_dir.parent.glob(f"{config.DYNAMIC_CACHE_DIRNAME}.incomplete-*"))
+        self.assertEqual(len(quarantined), 1)
+        self.assertTrue((quarantined[0] / "stray.txt").is_file())
+        self.assertTrue(cache.is_dynamic_complete(sha, model="htdemucs_6s"))
+
+        # Rescanning raw cache (replace_existing=True) automatically invalidates dynamic cache
+        t_rescan = cache.new_temp_dir(sha, model="htdemucs_6s")
+        _write_temp_cache(t_rescan, config.DEMUCS_6_STEMS, sr=sr, frames=n, title="Rescanned Song")
+        cache.publish(t_rescan, sha, model="htdemucs_6s", replace_existing=True)
+        self.assertFalse(cache.is_dynamic_complete(sha, model="htdemucs_6s"))
+
 
 class TestDB(unittest.TestCase):
     def setUp(self):
