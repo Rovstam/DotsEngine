@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QSlider,
@@ -121,6 +123,7 @@ class LoadThread(QThread):
     """Hashes the file and either loads its cached stems or reports that a scan is needed."""
 
     result = Signal(object)
+    progress = Signal(str)
 
     def __init__(self, path, model_name, sha=None):
         super().__init__()
@@ -130,10 +133,17 @@ class LoadThread(QThread):
 
     def run(self):
         try:
-            sha = self.sha or cache.file_sha256(self.path)
+            name = Path(self.path).name
+            if self.sha is None:
+                self.progress.emit(f"Hashing {name}...")
+                sha = cache.file_sha256(self.path)
+            else:
+                sha = self.sha
             if cache.is_complete(sha, model=self.model_name):
+                self.progress.emit(f"Loading cached {self.model_name} stems for {name}...")
                 self.result.emit(("cached", cache.load_song(sha, self.path, model=self.model_name)))
             else:
+                self.progress.emit(f"Reading audio duration for {name}...")
                 self.result.emit(("scan", (self.path, sha, cache.source_duration(self.path), self.model_name)))
         except Exception:
             self.result.emit(("error", traceback.format_exc()))
@@ -143,16 +153,30 @@ class DynamicThread(QThread):
     """Runs Dynamic Stems DSP post-processing off the UI thread."""
 
     result = Signal(object)
+    progress = Signal(float, str)
 
     def __init__(self, raw_song: cache.Song, preserve_transport: bool = False):
         super().__init__()
         self.raw_song = raw_song
         self.preserve_transport = preserve_transport
+        self._cancelled = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancelled.set()
+
+    def is_cancelled(self) -> bool:
+        return self._cancelled.is_set()
 
     def run(self):
         try:
-            res = dynamic.build_dynamic_stems(self.raw_song)
+            res = dynamic.build_dynamic_stems(
+                self.raw_song,
+                on_progress=lambda frac, stage: self.progress.emit(frac, stage),
+                cancel_check=self._cancelled.is_set,
+            )
             self.result.emit(("ok", res, self.preserve_transport))
+        except dynamic.DynamicCancelled:
+            self.result.emit(("cancelled", None, self.preserve_transport))
         except Exception:
             self.result.emit(("error", traceback.format_exc(), self.preserve_transport))
 
@@ -246,6 +270,7 @@ class MainWindow(QMainWindow):
         self.job = None
         self._loader = None
         self._busy = False
+        self._replace_existing = False
         self._mute: list[bool] = []
         self._solo: list[bool] = []
         self._mute_btns: list[QPushButton] = []
@@ -331,7 +356,7 @@ class MainWindow(QMainWindow):
         self.scan_label = QLabel()
         self.scan_bar = QProgressBar()
         self.scan_bar.setRange(0, 1000)
-        self.cancel_btn = self._button("Cancel scan", self.cancel_scan)
+        self.cancel_btn = self._button("Cancel", self._on_cancel_clicked)
         scan_row.addWidget(self.scan_label, 1)
         scan_row.addWidget(self.scan_bar, 2)
         scan_row.addWidget(self.cancel_btn)
@@ -431,9 +456,23 @@ class MainWindow(QMainWindow):
         self.model_combo.setEnabled(not busy)
         self.dynamic_check.setEnabled(not busy)
         selected = self._selected_model()
-        needs_rescan = self.song is not None and self.song.model != selected
-        self.rescan_btn.setVisible(needs_rescan)
-        self.rescan_btn.setEnabled(needs_rescan and not busy)
+        if self.song is None:
+            self.rescan_btn.setVisible(False)
+            self.rescan_btn.setEnabled(False)
+        elif self.song.model != selected:
+            self.rescan_btn.setText("Scan with model")
+            self.rescan_btn.setToolTip(
+                "Separate this song with the selected model (caches for other models are kept)."
+            )
+            self.rescan_btn.setVisible(True)
+            self.rescan_btn.setEnabled(not busy)
+        else:
+            self.rescan_btn.setText("Rescan...")
+            self.rescan_btn.setToolTip(
+                "Re-run separation for this song (replaces old cached stems for this model)."
+            )
+            self.rescan_btn.setVisible(True)
+            self.rescan_btn.setEnabled(not busy)
 
     def _apply_chrome(self, visible):
         self._top_panel.setVisible(visible)
@@ -473,6 +512,40 @@ class MainWindow(QMainWindow):
         self.scan_bar.setVisible(visible)
         self.cancel_btn.setVisible(visible)
 
+    def _show_activity(
+        self,
+        text: str,
+        *,
+        fraction: float | None = None,
+        cancellable: bool = False,
+        cancel_text: str = "Cancel",
+    ):
+        self.scan_label.setText(text)
+        self.scan_label.setVisible(True)
+        self.scan_bar.setVisible(True)
+        if fraction is None:
+            self.scan_bar.setRange(0, 0)
+        else:
+            self.scan_bar.setRange(0, 1000)
+            self.scan_bar.setValue(int(min(max(float(fraction), 0.0), 1.0) * 1000))
+        self.cancel_btn.setText(cancel_text)
+        self.cancel_btn.setVisible(cancellable)
+        self.cancel_btn.setEnabled(cancellable)
+
+    def _hide_activity(self):
+        self.scan_bar.setRange(0, 1000)
+        self.scan_bar.setValue(0)
+        self._set_scan_visible(False)
+
+    def _on_cancel_clicked(self):
+        if self.job is not None:
+            self.cancel_scan()
+        elif self._dynamic_worker is not None and self._dynamic_worker.isRunning():
+            self._dynamic_worker.cancel()
+            self.cancel_btn.setEnabled(False)
+            self.scan_label.setText("Cancelling dynamic stems analysis...")
+            self.status.showMessage("Cancelling dynamic stems analysis...")
+
     # ----- model switching -----------------------------------------------
 
     def _on_model_changed(self, _index):
@@ -503,10 +576,36 @@ class MainWindow(QMainWindow):
             self._sync_model_controls()
             self.status.showMessage(f"Model set to {label}.")
 
+    def _confirm_rescan(self, title: str, model_name: str) -> bool:
+        label = config.model_info(model_name)["label"]
+        reply = QMessageBox.question(
+            self,
+            "Rescan song?",
+            f'Rescan "{title}" with {label}?\n\n'
+            f"Rescanning will delete and replace your old cached {model_name} stems "
+            "for this song once the new scan finishes (stems from other models will be kept).",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return reply == QMessageBox.StandardButton.Yes
+
     def rescan_current(self):
         if self.song is None or self._busy or self.job is not None:
             return
-        self.open_path(self.song.path)
+        selected = self._selected_model()
+        already_cached = (self.song.model == selected) or cache.is_complete(self.song.sha, model=selected)
+        if already_cached:
+            if not self._confirm_rescan(self.song.title, selected):
+                self.status.showMessage("Rescan cancelled; existing cached stems were kept.")
+                return
+            src_path = Path(self.song.path)
+            if not src_path.is_file():
+                self.status.showMessage(f"Original audio file not found for rescan: {src_path}")
+                return
+            self._busy = True
+            self._begin_scan(str(src_path), self.song.sha, self.song.duration, selected, replace_existing=True)
+        else:
+            self.open_path(self.song.path)
 
     # ----- opening songs -------------------------------------------------
 
@@ -531,28 +630,57 @@ class MainWindow(QMainWindow):
         self._start_loader(path, model_name)
 
     def _start_loader(self, path, model_name, sha=None):
+        self._show_activity(f"Opening {Path(path).name}...", fraction=None, cancellable=False)
         self._loader = LoadThread(path, model_name, sha)
+        self._loader.progress.connect(self._on_load_progress)
         self._loader.result.connect(self._on_loaded)
         self._loader.start()
 
+    def _on_load_progress(self, text: str):
+        self._show_activity(text, fraction=None, cancellable=False)
+        self.status.showMessage(text)
+
     def _start_dynamic(self, raw_song, preserve_transport: bool = False):
         self._dynamic_worker = DynamicThread(raw_song, preserve_transport=preserve_transport)
+        self._dynamic_worker.progress.connect(self._on_dynamic_progress)
         self._dynamic_worker.result.connect(self._on_dynamic_done)
         self._dynamic_worker.start()
+
+    def _on_dynamic_progress(self, fraction: float, stage: str):
+        if self._dynamic_worker is None or self._dynamic_worker.is_cancelled():
+            return
+        if self._busy and self.job is None:
+            title = self._raw_song.title if self._raw_song is not None else "song"
+            pct = int(min(max(fraction, 0.0), 1.0) * 100)
+            self._show_activity(
+                f"{title}: {stage} ({pct}%)",
+                fraction=fraction,
+                cancellable=True,
+                cancel_text="Cancel dynamic",
+            )
 
     def _on_loaded(self, payload):
         kind, data = payload
         if kind == "cached":
             self._raw_song = data
             self._dynamic_result = None
+            self._set_song(data, preserve_transport=False)
             if self.settings.get("dynamic_stems", False):
                 self._busy = True
                 self._sync_model_controls()
-                self.status.showMessage(f"Analyzing dynamic stems for {data.title}...")
-                self._start_dynamic(data, preserve_transport=False)
+                self._show_activity(
+                    f"{data.title}: Analyzing dynamic stems...",
+                    fraction=0.0,
+                    cancellable=True,
+                    cancel_text="Cancel dynamic",
+                )
+                self.status.showMessage(
+                    f"Loaded {len(data.stems)} stems from cache — analyzing dynamic stems in background (you can press Play now)..."
+                )
+                self._start_dynamic(data, preserve_transport=True)
             else:
                 self._busy = False
-                self._set_song(data, preserve_transport=False)
+                self._hide_activity()
                 self._sync_model_controls()
                 self.status.showMessage(f"Loaded from cache ({data.model}, no model run): {data.title}")
         elif kind == "scan":
@@ -560,6 +688,7 @@ class MainWindow(QMainWindow):
             self._begin_scan(path, sha, duration, model_name)
         else:
             self._busy = False
+            self._hide_activity()
             self._sync_model_controls()
             log.error("could not open file:\n%s", data)
             self.status.showMessage("Could not open file. Details in dotsengine-deformer.log.")
@@ -587,6 +716,12 @@ class MainWindow(QMainWindow):
             else:
                 self._busy = True
                 self._sync_model_controls()
+                self._show_activity(
+                    f"{self._raw_song.title}: Analyzing dynamic stems...",
+                    fraction=0.0,
+                    cancellable=True,
+                    cancel_text="Cancel dynamic",
+                )
                 self.status.showMessage(f"Analyzing dynamic stems for {self._raw_song.title}...")
                 self._start_dynamic(self._raw_song, preserve_transport=True)
         else:
@@ -598,7 +733,19 @@ class MainWindow(QMainWindow):
     def _on_dynamic_done(self, payload):
         kind, data, preserve_transport = payload
         self._busy = False
-        if kind == "ok":
+        self._hide_activity()
+        if kind == "cancelled":
+            self.dynamic_check.blockSignals(True)
+            self.dynamic_check.setChecked(False)
+            self.dynamic_check.blockSignals(False)
+            self.settings["dynamic_stems"] = False
+            try:
+                save_settings(self.settings)
+            except OSError:
+                log.exception("could not save dynamic stems setting")
+            self._sync_model_controls()
+            self.status.showMessage("Dynamic stems analysis cancelled; showing raw stems.")
+        elif kind == "ok":
             if (
                 self._raw_song is None
                 or data.song.sha != self._raw_song.sha
@@ -677,7 +824,8 @@ class MainWindow(QMainWindow):
 
     # ----- scanning ------------------------------------------------------
 
-    def _begin_scan(self, path, sha, duration, model_name):
+    def _begin_scan(self, path, sha, duration, model_name, *, replace_existing: bool = False):
+        self._replace_existing = bool(replace_existing)
         requested_model = None if model_name == config.MODEL_NAME else model_name
         job = scan.ScanJob(
             path,
@@ -689,8 +837,12 @@ class MainWindow(QMainWindow):
         )
         self.job = job
         self._sync_model_controls()
-        self._set_scan_visible(True)
-        self.scan_bar.setValue(0)
+        self._show_activity(
+            f"{Path(path).name}: Starting {job.model_name} scan...",
+            fraction=0.0,
+            cancellable=True,
+            cancel_text="Cancel scan",
+        )
         try:
             job.start()
         except Exception as exc:
@@ -720,11 +872,13 @@ class MainWindow(QMainWindow):
             self._fail_scan(job, payload)
 
     def _finish_scan(self, job, meta):
+        replace_existing = self._replace_existing
+        self._replace_existing = False
         self.job = None
-        self._set_scan_visible(False)
+        self._hide_activity()
         job.finish()
         try:
-            cache.publish(job.temp_dir, job.sha, model=job.model_name)
+            cache.publish(job.temp_dir, job.sha, model=job.model_name, replace_existing=replace_existing)
         except Exception as exc:
             log.exception("could not publish scan result")
             cache.discard_temp(job.temp_dir)
@@ -750,8 +904,9 @@ class MainWindow(QMainWindow):
         self._start_loader(job.src, job.model_name, sha=job.sha)
 
     def _fail_scan(self, job, text):
+        self._replace_existing = False
         self.job = None
-        self._set_scan_visible(False)
+        self._hide_activity()
         self._busy = False
         self._sync_model_controls()
         job.cancel()
@@ -762,9 +917,10 @@ class MainWindow(QMainWindow):
     def cancel_scan(self):
         if self.job is None:
             return
+        self._replace_existing = False
         job = self.job
         self.job = None
-        self._set_scan_visible(False)
+        self._hide_activity()
         self._busy = False
         self._sync_model_controls()
         removed = job.cancel()
@@ -857,7 +1013,10 @@ class MainWindow(QMainWindow):
                 if not self._reopen_audio("Audio output connected."):
                     return
             else:
-                self.status.showMessage("Open a song first.")
+                if self._busy or self.job is not None:
+                    self.status.showMessage("Still loading — please wait a moment.")
+                else:
+                    self.status.showMessage("Open a song first.")
                 return
         self.player.toggle()
         self._refresh_transport(self.player.position())
@@ -969,6 +1128,7 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
         if self._dynamic_worker is not None and self._dynamic_worker.isRunning():
+            self._dynamic_worker.cancel()
             if not self._dynamic_worker.wait(30000):
                 log.warning("close postponed: dynamic stems analysis is still running")
                 self.status.showMessage("Still analyzing dynamic stems; close again when it finishes.")
