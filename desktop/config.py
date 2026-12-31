@@ -169,6 +169,15 @@ BANQUET_CHECKPOINT = Path(
 BANQUET_DEVICE = (os.environ.get("BANQUET_DEVICE") or "cpu").strip() or "cpu"
 BANQUET_TIMEOUT_S = int(os.environ.get("BANQUET_TIMEOUT_S") or "3600")
 
+# PaSST OpenMIC instrument tagger (uses separator/.venv-banquet subprocess)
+TAGGER_SCRIPT = DESKTOP_DIR.parent / "tag_instruments.py"
+TAGGER_CACHE_DIRNAME = "tags"
+TAGGER_CACHE_VERSION = 1
+TAGGER_DEFAULT_THRESHOLD = 0.35
+TAGGER_DEFAULT_HOP_S = 10.0
+TAGGER_DEFAULT_MIN_WINDOWS = 2
+TAGGER_TIMEOUT_S = int(os.environ.get("TAGGER_TIMEOUT_S") or "1800")
+
 # Stage-2 Sub-Instrument Discovery & Cross-Box Isolation (pure-NumPy NMF)
 SUBINST_NMF_NFFT = 2048
 SUBINST_NMF_HOP = 512

@@ -158,6 +158,7 @@ class ScopeGrid(QWidget):
     stem_mute_requested = Signal(int, bool)
     stem_solo_requested = Signal(int, bool)
     scan_sub_instruments_requested = Signal(int)
+    detect_instruments_requested = Signal(int)
     status_message = Signal(str)
 
     def __init__(self, parent=None):
@@ -584,6 +585,7 @@ class ScopeGrid(QWidget):
             dlg.group_solo_toggled.connect(self._on_group_solo_toggled)
             dlg.clear_selection_requested.connect(self.clear_selection)
             dlg.scan_sub_instruments_requested.connect(self.scan_sub_instruments_requested.emit)
+            dlg.detect_instruments_requested.connect(self.detect_instruments_requested.emit)
             dlg.dialog_closed.connect(self._on_options_closed)
             self._options_dialog = dlg
         return self._options_dialog

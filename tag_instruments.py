@@ -149,17 +149,40 @@ def format_ranges(spans: list[tuple[float, float]]) -> str:
     return ", ".join(f"{clock(a)}-{clock(b)}" for a, b in merge_spans(spans))
 
 
-def summarize_predictions(
+def _emit_progress(stage: str, fraction: float) -> None:
+    print(json.dumps({"stage": stage, "fraction": round(float(fraction), 4)}), flush=True)
+
+
+def _best_window_for_class(
+    rows: list[tuple[float, float, np.ndarray]],
+    idx: int,
+    threshold: float,
+) -> tuple[tuple[float, float], float]:
+    """Pick the threshold-passing window maximizing (isolation_score, class_prob)."""
+    best_key: tuple[float, float] | None = None
+    best_win: tuple[float, float] = (0.0, 0.0)
+    best_iso = 0.0
+    n_classes = len(CLASSES)
+    for a, b, p in rows:
+        prob = float(p[idx])
+        if prob < threshold:
+            continue
+        other_max = max((float(p[j]) for j in range(n_classes) if j != idx), default=0.0)
+        score = prob - 0.5 * other_max
+        key = (score, prob)
+        if best_key is None or key > best_key:
+            best_key = key
+            best_win = (float(a), float(b))
+            best_iso = score
+    return best_win, best_iso
+
+
+def _summarize_detailed(
     rows: list[tuple[float, float, np.ndarray]],
     threshold: float,
     min_windows: int = 1,
-) -> tuple[list[dict[str, Any]], list[tuple[str, float, int]], list[tuple[str, float]]]:
-    """Summarize per-window predictions into (detected, sparse, near) lists.
-
-    - `detected`: dicts with keys `instrument`, `peak`, `mean`, `windows`, `spans`.
-    - `sparse`: `(name, peak, count)` for classes crossing threshold in fewer than `min_windows`.
-    - `near`: `(name, peak)` for classes with `threshold / 2 <= peak < threshold`.
-    """
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return structured (detected, sparse, below_threshold) item lists."""
     if not rows:
         return [], [], []
 
@@ -168,8 +191,8 @@ def summarize_predictions(
     means = table.mean(axis=0)
 
     detected: list[dict[str, Any]] = []
-    sparse: list[tuple[str, float, int]] = []
-    near: list[tuple[str, float]] = []
+    sparse: list[dict[str, Any]] = []
+    below: list[dict[str, Any]] = []
 
     for k in np.argsort(-peaks):
         idx = int(k)
@@ -178,19 +201,47 @@ def summarize_predictions(
         mean = float(means[idx])
         raw_spans = [(float(a), float(b)) for a, b, p in rows if float(p[idx]) >= threshold]
         if raw_spans:
+            best_win, best_iso = _best_window_for_class(rows, idx, threshold)
+            item: dict[str, Any] = {
+                "instrument": name,
+                "peak": peak,
+                "mean": mean,
+                "windows": len(raw_spans),
+                "spans": merge_spans(raw_spans),
+                "best_window": best_win,
+                "best_isolation": best_iso,
+            }
             if len(raw_spans) >= min_windows:
-                detected.append({
-                    "instrument": name,
-                    "peak": peak,
-                    "mean": mean,
-                    "windows": len(raw_spans),
-                    "spans": merge_spans(raw_spans),
-                })
+                detected.append(item)
             else:
-                sparse.append((name, peak, len(raw_spans)))
+                sparse.append(item)
         elif threshold / 2 <= peak < threshold:
-            near.append((name, peak))
+            below.append({
+                "instrument": name,
+                "peak": peak,
+                "mean": mean,
+            })
 
+    return detected, sparse, below
+
+
+def summarize_predictions(
+    rows: list[tuple[float, float, np.ndarray]],
+    threshold: float,
+    min_windows: int = 1,
+) -> tuple[list[dict[str, Any]], list[tuple[str, float, int]], list[tuple[str, float]]]:
+    """Summarize per-window predictions into (detected, sparse, near) lists.
+
+    - `detected`: dicts with keys `instrument`, `peak`, `mean`, `windows`, `spans`,
+      `best_window`, `best_isolation`.
+    - `sparse`: `(name, peak, count)` for classes crossing threshold in fewer than `min_windows`.
+    - `near`: `(name, peak)` for classes with `threshold / 2 <= peak < threshold`.
+    """
+    detected, sparse_items, below_items = _summarize_detailed(
+        rows, threshold, min_windows=min_windows
+    )
+    sparse = [(item["instrument"], item["peak"], item["windows"]) for item in sparse_items]
+    near = [(item["instrument"], item["peak"]) for item in below_items]
     return detected, sparse, near
 
 
@@ -210,12 +261,15 @@ def tag_song(
     source_path: Path | None = None,
     stem: str | None = None,
     model: str = DEFAULT_MODEL,
+    progress_json: bool = False,
 ) -> tuple[list[str], list[str], list[list[str]], dict[str, Any]]:
     """Return (report lines, detected names, csv rows, json record)."""
     import torch
 
     source = source_path if source_path is not None else path
     t0 = time.perf_counter()
+    if progress_json:
+        _emit_progress("Reading audio", 0.12)
     audio = load_mono_32k(path)
     duration = audio.numel() / SR
     if audio.numel() == 0:
@@ -224,8 +278,15 @@ def tag_song(
     rows: list[tuple[float, float, np.ndarray]] = []
     hop_samples = max(1, int(round(hop_s * SR)))
     starts = window_starts(audio.numel(), hop_samples)
+    total_starts = max(1, len(starts))
     for i, start in enumerate(starts, 1):
-        print(f"\r  window {i}/{len(starts)}", end="", file=sys.stderr, flush=True)
+        if progress_json:
+            _emit_progress(
+                f"Tagging window {i}/{len(starts)}",
+                0.15 + 0.80 * (i / float(total_starts)),
+            )
+        else:
+            print(f"\r  window {i}/{len(starts)}", end="", file=sys.stderr, flush=True)
         chunk = audio[start:start + WINDOW]
         rms = float(torch.sqrt(torch.mean(chunk ** 2)))
         if 20 * np.log10(rms + 1e-12) < SILENCE_DBFS:
@@ -234,11 +295,14 @@ def tag_song(
             chunk = torch.nn.functional.pad(chunk, (0, WINDOW - chunk.numel()))
         probs = predict(mel, net, chunk)
         rows.append((start / SR, min((start + WINDOW) / SR, duration), probs))
-    print(file=sys.stderr)
+    if not progress_json:
+        print(file=sys.stderr)
 
     elapsed = time.perf_counter() - t0
     lines = [_format_header(source, duration, stem, model)]
-    detected_items, sparse, near = summarize_predictions(rows, threshold, min_windows=min_windows)
+    detected_items, sparse_items, below_items = _summarize_detailed(
+        rows, threshold, min_windows=min_windows
+    )
     detected_names = [item["instrument"] for item in detected_items]
 
     if not rows:
@@ -254,17 +318,34 @@ def tag_song(
                 )
         else:
             lines.append(f"Nothing reached the threshold of {threshold} (min windows: {min_windows}).")
-        if sparse:
+        if sparse_items:
             lines.append(
                 "Sparse (below --min-windows): "
-                + ", ".join(f"{name} {peak:.2f} ({count})" for name, peak, count in sparse)
+                + ", ".join(
+                    f"{item['instrument']} {item['peak']:.2f} ({item['windows']})"
+                    for item in sparse_items
+                )
             )
-        if near:
-            lines.append("Below threshold: " + ", ".join(f"{name} {peak:.2f}" for name, peak in near))
+        if below_items:
+            lines.append(
+                "Below threshold: "
+                + ", ".join(f"{item['instrument']} {item['peak']:.2f}" for item in below_items)
+            )
     lines.append(f"Took {elapsed:.1f} s ({elapsed / duration:.2f} x song length)")
 
     csv_label = f"{source.name}[{model}/{stem}]" if stem else source.name
     csv_rows = [[csv_label, f"{a:.1f}", f"{b:.1f}", *(f"{v:.3f}" for v in p)] for a, b, p in rows]
+
+    def _serialize_item(item: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "instrument": item["instrument"],
+            "peak": round(item["peak"], 4),
+            "mean": round(item["mean"], 4),
+            "windows": item["windows"],
+            "spans": [[round(a, 3), round(b, 3)] for a, b in item["spans"]],
+            "best_window": [round(item["best_window"][0], 3), round(item["best_window"][1], 3)],
+            "best_isolation": round(item["best_isolation"], 4),
+        }
 
     record: dict[str, Any] = {
         "source": str(source),
@@ -278,15 +359,15 @@ def tag_song(
         "min_windows": min_windows,
         "windows_analyzed": len(rows),
         "windows_total": len(starts),
-        "detected": [
+        "detected": [_serialize_item(item) for item in detected_items],
+        "sparse": [_serialize_item(item) for item in sparse_items],
+        "below_threshold": [
             {
                 "instrument": item["instrument"],
                 "peak": round(item["peak"], 4),
                 "mean": round(item["mean"], 4),
-                "windows": item["windows"],
-                "spans": [[round(a, 3), round(b, 3)] for a, b in item["spans"]],
             }
-            for item in detected_items
+            for item in below_items
         ],
     }
     return lines, detected_names, csv_rows, record
@@ -340,6 +421,11 @@ def main() -> int:
     parser.add_argument("--expect", help='instruments you know are there, e.g. "drums,bass,piano"')
     parser.add_argument("--csv", type=Path, help="also save every window's probabilities")
     parser.add_argument("--json", type=Path, help="also save a structured JSON summary")
+    parser.add_argument(
+        "--progress-json",
+        action="store_true",
+        help="emit newline-delimited JSON progress events on stdout (suppresses ASCII table)",
+    )
     args = parser.parse_args()
 
     if not 0.1 <= args.hop <= 10.0:
@@ -401,10 +487,14 @@ def main() -> int:
         torch.set_num_threads(max(1, args.threads))
     warnings.filterwarnings("ignore", category=UserWarning)
     warnings.filterwarnings("ignore", category=FutureWarning)
-    print("Loading tagger...", file=sys.stderr)
+    if args.progress_json:
+        _emit_progress("Loading tagger", 0.05)
+    else:
+        print("Loading tagger...", file=sys.stderr)
     t0 = time.perf_counter()
     mel, net = load_tagger()
-    print(f"Loaded in {time.perf_counter() - t0:.1f} s", file=sys.stderr)
+    if not args.progress_json:
+        print(f"Loaded in {time.perf_counter() - t0:.1f} s", file=sys.stderr)
 
     all_rows: list[list[str]] = []
     all_records: list[dict[str, Any]] = []
@@ -420,15 +510,17 @@ def main() -> int:
                 source_path=source_path,
                 stem=args.stem,
                 model=args.model,
+                progress_json=args.progress_json,
             )
         except (OSError, RuntimeError, ValueError) as exc:
             print(f"\n{source_path}: failed: {exc}", file=sys.stderr)
             failed += 1
             continue
-        print("\n".join(lines))
+        if not args.progress_json:
+            print("\n".join(lines))
         all_rows.extend(rows)
         all_records.append(record)
-        if expected is not None:
+        if expected is not None and not args.progress_json:
             found = set(detected)
             print("Correct:", ", ".join(sorted(expected & found)) or "none")
             print("Missed: ", ", ".join(sorted(expected - found)) or "none")
@@ -440,12 +532,16 @@ def main() -> int:
             writer = csv.writer(f)
             writer.writerow(["file", "start_s", "end_s", *CLASSES])
             writer.writerows(all_rows)
-        print(f"\nSaved {args.csv}")
+        if not args.progress_json:
+            print(f"\nSaved {args.csv}")
     if args.json and all_records:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         with open(args.json, "w", encoding="utf-8") as f:
             json.dump(all_records, f, indent=2)
-        print(f"Saved {args.json}")
+        if not args.progress_json:
+            print(f"Saved {args.json}")
+    if args.progress_json and all_records:
+        _emit_progress("Done", 1.0)
     return 1 if failed else 0
 
 

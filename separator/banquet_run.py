@@ -49,6 +49,86 @@ def _linear_resample_stereo(arr: np.ndarray, src_sr: int, dst_sr: int) -> np.nda
     return out
 
 
+def _parse_spans(spec: str) -> list[tuple[float, float]]:
+    """Parse '90.0-110.0,180.0-190.0' into sorted, merged (start_s, end_s) spans."""
+    raw: list[tuple[float, float]] = []
+    for part in (spec or "").split(","):
+        item = part.strip()
+        if not item or "-" not in item:
+            continue
+        pieces = item.split("-", 1)
+        try:
+            a = float(pieces[0].strip())
+            b = float(pieces[1].strip())
+        except ValueError:
+            continue
+        if not (math.isfinite(a) and math.isfinite(b)):
+            continue
+        a = max(0.0, a)
+        if b <= a:
+            continue
+        raw.append((a, b))
+    raw.sort()
+    merged: list[tuple[float, float]] = []
+    for a, b in raw:
+        if merged and a <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def _chunk_overlaps_spans(
+    chunk_start_s: float,
+    chunk_end_s: float,
+    spans: list[tuple[float, float]],
+    margin_s: float = 2.0,
+) -> bool:
+    """Return True if spans is empty or chunk overlaps any span expanded by margin_s."""
+    if not spans:
+        return True
+    m = max(0.0, float(margin_s))
+    return any(chunk_end_s >= (a - m) and chunk_start_s <= (b + m) for a, b in spans)
+
+
+def _build_span_envelope(
+    n_samples: int,
+    sr: int,
+    spans: list[tuple[float, float]],
+    fade_s: float = 1.5,
+) -> np.ndarray:
+    """Return float32 (n_samples,) envelope: 1.0 inside spans, raised-cosine fade outside."""
+    if n_samples <= 0:
+        return np.ones((max(0, n_samples),), dtype=np.float32)
+    if not spans or sr <= 0:
+        return np.ones((n_samples,), dtype=np.float32)
+
+    env = np.zeros((n_samples,), dtype=np.float32)
+    fade = max(0.0, float(fade_s))
+    fade_n = int(round(fade * sr)) if fade > 0.0 else 0
+    sr_f = float(sr)
+
+    for start_s, end_s in spans:
+        i0 = max(0, min(n_samples, int(round(start_s * sr_f))))
+        i1 = max(0, min(n_samples, int(round(end_s * sr_f))))
+        if i1 > i0:
+            env[i0:i1] = 1.0
+        if fade_n > 0:
+            l0 = max(0, i0 - fade_n)
+            if l0 < i0:
+                idx = np.arange(l0, i0, dtype=np.float64)
+                d = np.clip(start_s - idx / sr_f, 0.0, fade)
+                ramp = (0.5 * (1.0 + np.cos(np.pi * d / fade))).astype(np.float32)
+                np.maximum(env[l0:i0], ramp, out=env[l0:i0])
+            r1 = min(n_samples, i1 + fade_n)
+            if i1 < r1:
+                idx = np.arange(i1, r1, dtype=np.float64)
+                d = np.clip(idx / sr_f - end_s, 0.0, fade)
+                ramp = (0.5 * (1.0 + np.cos(np.pi * d / fade))).astype(np.float32)
+                np.maximum(env[i1:r1], ramp, out=env[i1:r1])
+    return env
+
+
 def _run_banquet_inference(
     input_stereo: np.ndarray,
     input_sr: int,
@@ -57,6 +137,8 @@ def _run_banquet_inference(
     banquet_dir: Path,
     checkpoint: Path,
     device: str,
+    active_spans: list[tuple[float, float]] | None = None,
+    span_fade_s: float = 1.5,
 ) -> tuple[np.ndarray, int]:
     """Load kwatcharasupat/query-bandit and separate target stem from input using query."""
     import torch
@@ -202,11 +284,32 @@ def _run_banquet_inference(
     out_acc = torch.zeros((2, padded_len), dtype=torch.float32)
     norm_acc = torch.zeros((padded_len,), dtype=torch.float32)
 
+    spans_list = list(active_spans) if active_spans else []
+    overlap_margin_s = max(2.0, float(span_fade_s) + 0.5)
+    chunk_active = [
+        _chunk_overlaps_spans(
+            (i * hop_size - pad_left) / float(target_sr),
+            (i * hop_size + chunk_size - pad_left) / float(target_sr),
+            spans_list,
+            margin_s=overlap_margin_s,
+        )
+        for i in range(n_chunks)
+    ]
+    active_total = max(1, sum(1 for flag in chunk_active if flag))
+    active_done = 0
+
     with torch.inference_mode():
         for i in range(n_chunks):
-            _emit(f"Running Banquet ({i + 1}/{n_chunks})", 0.25 + 0.60 * ((i + 1) / n_chunks))
             start = i * hop_size
             end = start + chunk_size
+            if not chunk_active[i]:
+                norm_acc[start:end] += window_cpu
+                continue
+            active_done += 1
+            _emit(
+                f"Running Banquet ({active_done}/{active_total})",
+                0.25 + 0.60 * (active_done / float(active_total)),
+            )
             chunk_t = padded[:, :, start:end].to(dev)
             x = model.stft(chunk_t)
             z = model.band_split(x)
@@ -241,7 +344,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--source-stem", default="other")
     parser.add_argument("--query-sha", default="")
     parser.add_argument("--key", default="")
+    parser.add_argument(
+        "--spans",
+        default="",
+        help="Optional comma-separated active time spans in seconds, e.g. '90.0-110.0,180.0-190.0'",
+    )
+    parser.add_argument(
+        "--span-fade-s",
+        type=float,
+        default=1.5,
+        help="Raised-cosine fade duration outside active spans in seconds (default: 1.5)",
+    )
     args = parser.parse_args(argv)
+
+    active_spans = _parse_spans(args.spans)
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -262,6 +378,8 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.banquet_dir),
         Path(args.checkpoint),
         args.device,
+        active_spans=active_spans or None,
+        span_fade_s=args.span_fade_s,
     )
 
     _emit("Aligning and writing stems", 0.85)
@@ -272,6 +390,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         pad = np.zeros((frames - target_aligned.shape[0], 2), dtype=np.float32)
         target_aligned = np.concatenate([target_aligned, pad], axis=0)
+
+    if active_spans:
+        env = _build_span_envelope(frames, inp_sr, active_spans, fade_s=args.span_fade_s)
+        target_aligned = target_aligned * env[:, np.newaxis]
 
     residual = inp_stereo - target_aligned
     target_out = np.ascontiguousarray(np.clip(target_aligned, -1.0, 1.0), dtype=np.float32)
@@ -294,6 +416,8 @@ def main(argv: list[str] | None = None) -> int:
         "duration_s": frames / float(inp_sr) if inp_sr else 0.0,
         "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
     }
+    if active_spans:
+        meta["active_spans"] = [[round(a, 3), round(b, 3)] for a, b in active_spans]
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     _emit("Done", 1.0)
     return 0

@@ -41,6 +41,8 @@ import stage2
 import stage2_ui
 import sub_instruments
 import sub_instruments_ui
+import tagger
+import tagger_ui
 from player import Player, default_output_endpoint_id, refresh_audio_backend
 from scope import ScopeGrid
 
@@ -436,6 +438,12 @@ class MainWindow(QMainWindow):
             "Extract a specific instrument out of a stem using a reference clip (Stage-2 Banquet)."
         )
 
+        self.detect_btn = self._button("Detect instruments...", self.open_detect_instruments_toolbar)
+        self.detect_btn.setEnabled(False)
+        self.detect_btn.setToolTip(
+            "Detect instruments in a stem using PaSST OpenMIC and decouple selected ones with Banquet."
+        )
+
         self.ai_btn = self._button("AI Director...", self.open_ai_director)
         self.ai_btn.setToolTip(
             "Open AI Director (Ctrl+K) — style scopes, choreograph cues, or control mix via OpenCode, Junie, or any LLM CLI."
@@ -452,6 +460,7 @@ class MainWindow(QMainWindow):
             self.model_combo,
             self.dynamic_check,
             self.extract_btn,
+            self.detect_btn,
             self.ai_btn,
             self.rescan_btn,
         ):
@@ -484,6 +493,7 @@ class MainWindow(QMainWindow):
         self.scope.stem_mute_requested.connect(self._on_scope_mute_requested)
         self.scope.stem_solo_requested.connect(self._on_scope_solo_requested)
         self.scope.scan_sub_instruments_requested.connect(self.open_scan_sub_instruments)
+        self.scope.detect_instruments_requested.connect(self.open_detect_instruments)
         self.scope.status_message.connect(lambda msg: self.status.showMessage(msg))
         root.addWidget(self.scope, 1)
 
@@ -578,6 +588,8 @@ class MainWindow(QMainWindow):
         self.dynamic_check.setEnabled(not busy)
         if hasattr(self, "extract_btn"):
             self.extract_btn.setEnabled(self.song is not None and not busy)
+        if hasattr(self, "detect_btn"):
+            self.detect_btn.setEnabled(self.song is not None and not busy)
         selected = self._selected_model()
         if self.song is None:
             self.rescan_btn.setVisible(False)
@@ -1199,7 +1211,7 @@ class MainWindow(QMainWindow):
         if self.player is not None and not self.player.is_stream_active():
             self._reopen_audio("Audio output stream reconnected.")
 
-    def open_extract_instrument(self):
+    def open_extract_instrument(self, prefill: dict | None = None):
         if self.song is None or self._raw_song is None or self._busy or self.job is not None or self._stage2_job is not None:
             return
         playhead_s = (
@@ -1208,12 +1220,23 @@ class MainWindow(QMainWindow):
             else 0.0
         )
         cached = stage2.list_stage2_extractions(self._raw_song.sha, model=self._raw_song.model)
+        kwargs: dict = {}
+        if prefill:
+            if prefill.get("instrument_name") is not None:
+                kwargs["initial_name"] = str(prefill["instrument_name"])
+            if prefill.get("source_stem") is not None:
+                kwargs["initial_stem"] = str(prefill["source_stem"])
+            if prefill.get("start_s") is not None:
+                kwargs["initial_start_s"] = float(prefill["start_s"])
+            if prefill.get("end_s") is not None:
+                kwargs["initial_end_s"] = float(prefill["end_s"])
         dlg = stage2_ui.ExtractInstrumentDialog(
             stems=self._raw_song.stems,
             duration_s=self._raw_song.duration,
             playhead_s=playhead_s,
             cached_extractions=cached,
             parent=self,
+            **kwargs,
         )
         if not dlg.exec():
             return
@@ -1285,6 +1308,171 @@ class MainWindow(QMainWindow):
         if self.player is not None and self.player.playing:
             self.player.toggle()
             self._refresh_transport(self.player.position())
+
+    def _listen_to_stem_at(self, source_stem: str, timestamp_s: float) -> None:
+        if self.song is None or self.player is None:
+            return
+        if source_stem not in self.song.stems:
+            return
+        target_idx = self.song.stems.index(source_stem)
+        already_soloed_alone = (
+            0 <= target_idx < len(self._solo)
+            and self._solo[target_idx]
+            and sum(1 for s in self._solo if s) == 1
+        )
+        if not already_soloed_alone:
+            for i, btn in enumerate(self._solo_btns):
+                want = (i == target_idx)
+                btn.blockSignals(True)
+                btn.setChecked(want)
+                btn.blockSignals(False)
+                if i < len(self._solo):
+                    self._solo[i] = want
+            self._apply_gains()
+        target_pos = min(max(0, int(round(float(timestamp_s) * self.song.sr))), self.player.length)
+        self.player.seek(target_pos)
+        if not self.player.playing:
+            self.player.toggle()
+        self._refresh_transport(self.player.position())
+
+    def open_detect_instruments_toolbar(self) -> None:
+        if self.song is None or not self.song.stems:
+            return
+        stems = self.song.stems
+        idx = 0
+        for candidate in ("other", "other_harm", "other_residual"):
+            if candidate in stems:
+                idx = stems.index(candidate)
+                break
+        else:
+            for i, name in enumerate(stems):
+                if name.startswith("other"):
+                    idx = i
+                    break
+        self.open_detect_instruments(idx)
+
+    def open_detect_instruments(self, stem_idx: int) -> None:
+        if (
+            self.song is None
+            or self._raw_song is None
+            or self._busy
+            or self.job is not None
+            or self._stage2_job is not None
+            or self._subinst_worker is not None
+        ):
+            return
+        if not (0 <= stem_idx < len(self.song.stems)):
+            return
+
+        active_song = self.song
+        source_stem = active_song.stems[stem_idx]
+        source_label = config.stem_label(source_stem)
+        source_stereo = active_song.stereo[stem_idx]
+        base_mode = (
+            "dynamic"
+            if (
+                self._dynamic_result is not None
+                and self.settings.get("dynamic_stems", False)
+            )
+            else "raw"
+        )
+        input_path: Path | None = None
+        if base_mode == "raw":
+            candidate = cache.cache_dir(self._raw_song.sha, model=self._raw_song.model) / f"{source_stem}.flac"
+            if candidate.is_file():
+                input_path = candidate
+
+        cached_result = tagger.load_tag_result(
+            self._raw_song.sha,
+            source_stem,
+            model=self._raw_song.model,
+            base_mode=base_mode,
+        )
+        self.scope.close_options_dialog()
+
+        dlg = tagger_ui.DetectInstrumentsDialog(
+            sha=self._raw_song.sha,
+            model_name=self._raw_song.model,
+            source_stem=source_stem,
+            source_label=source_label,
+            source_stereo=source_stereo,
+            sr=active_song.sr,
+            all_stems=active_song.stems,
+            base_mode=base_mode,
+            input_path=input_path,
+            cached_result=cached_result,
+            on_listen=self._listen_to_stem_at,
+            auto_start=(cached_result is None),
+            parent=self,
+        )
+        if not dlg.exec():
+            return
+
+        vals = dlg.values()
+        if vals["action"] == "manual_banquet" and vals["manual_item"]:
+            self.open_extract_instrument(prefill=vals["manual_item"])
+            return
+        if vals["action"] != "decouple" or not vals["selected"]:
+            return
+
+        donor_stems = list(vals["donor_stems"])
+        use_crossbox = bool(vals["crossbox"] and len(donor_stems) > 1)
+        if use_crossbox:
+            donor_stereos = {
+                name: active_song.stereo[i]
+                for i, name in enumerate(active_song.stems)
+                if name in donor_stems
+            }
+        else:
+            donor_stereos = {source_stem: source_stereo}
+
+        song_duration_s = (
+            active_song.stereo[stem_idx].shape[0] / float(active_song.sr)
+            if active_song.sr > 0
+            else float(active_song.duration)
+        )
+        queue: list[dict] = []
+        for item in vals["selected"]:
+            inst_name = item["instrument_name"]
+            try:
+                q_path = stage2.save_reference_clip(
+                    source_stereo,
+                    active_song.sr,
+                    item["clip_start_s"],
+                    item["clip_end_s"],
+                    f"{inst_name} query",
+                )
+                q_sha = cache.file_sha256(q_path)
+            except Exception as exc:
+                log.exception("could not save Banquet query clip for %s", inst_name)
+                self.status.showMessage(f"Query clip error for {inst_name}: {exc}")
+                return
+
+            active_spans = None
+            if vals["gate_spans"] and item["spans"] and song_duration_s > 0.0:
+                covered = sum(max(0.0, float(b) - float(a)) for a, b in item["spans"])
+                if covered < 0.95 * song_duration_s:
+                    active_spans = tuple((float(a), float(b)) for a, b in item["spans"])
+
+            queue.append(
+                {
+                    "sha": self._raw_song.sha,
+                    "model_name": self._raw_song.model,
+                    "source_stem": source_stem,
+                    "donor_stereos": dict(donor_stereos),
+                    "sr": int(active_song.sr),
+                    "query_path": q_path,
+                    "query_sha": q_sha,
+                    "instrument_name": inst_name,
+                    "base_mode": base_mode,
+                    "crossbox": use_crossbox,
+                    "active_spans": active_spans,
+                }
+            )
+        if not queue:
+            return
+        self._stage2_queue = queue
+        self._start_next_crossbox_banquet()
 
     def open_scan_sub_instruments(self, stem_idx: int):
         if (
@@ -1482,12 +1670,15 @@ class MainWindow(QMainWindow):
                         refreshed[d] = fallback
                 donor_stereos = refreshed
             donor_stems = tuple(donor_stereos.keys())
+            active_spans = item.get("active_spans")
+            is_crossbox = bool(item.get("crossbox", True)) and len(donor_stems) > 1
             key = stage2.extraction_key(
                 item["instrument_name"],
                 item["source_stem"],
                 item["query_sha"],
                 backend="banquet_crossbox",
                 donor_stems=donor_stems,
+                active_spans=active_spans,
             )
             if stage2.is_stage2_complete(item["sha"], key, model=item["model_name"]):
                 self._apply_stage2_key(key, item["instrument_name"], from_cache=True)
@@ -1503,6 +1694,7 @@ class MainWindow(QMainWindow):
                 instrument_name=item["instrument_name"],
                 base_mode=item["base_mode"],
                 key=key,
+                active_spans=active_spans,
             )
             self._stage2_job = job
             self._busy = True
@@ -1516,12 +1708,17 @@ class MainWindow(QMainWindow):
             try:
                 job.start()
             except Exception as exc:
-                log.exception("could not start cross-box Banquet extraction")
+                log.exception("could not start Banquet extraction")
                 self._fail_stage2(job, str(exc))
                 return
-            self.status.showMessage(
-                f"Extracting {item['instrument_name']} across {len(donor_stems)} stems using Banquet..."
-            )
+            if is_crossbox:
+                self.status.showMessage(
+                    f"Extracting {item['instrument_name']} across {len(donor_stems)} stems using Banquet..."
+                )
+            else:
+                self.status.showMessage(
+                    f"Extracting {item['instrument_name']} from {item['source_stem']} using Banquet..."
+                )
             return
 
     def _apply_stage2_key(self, key: str, inst_name: str, *, from_cache: bool = False):

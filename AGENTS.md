@@ -13,7 +13,7 @@ Concise repo resume for fast session orientation. Read this first; open only the
 - **`desktop/`** — PySide6 desktop stem player & real-time oscilloscope grid (`Python 3.12` in `desktop/.venv`).
   - **Stage-1 separation (`scan.py`):** default `htdemucs_6s` (6 stems: `drums, bass, other, vocals, guitar, piano`, ~1.2x realtime CPU via `demucs-onnx` + `onnxruntime`), `htdemucs` (4 stems, ~1.3x), optional `DeFormer` 12-stem (`deformer_s`, >20x realtime CPU).
   - **DSP & discovery:** `dynamic.py` (pure-NumPy additive Dynamic Stems up to 12 stems, live toggle), `sub_instruments.py` + `sub_instruments_ui.py` (pure-NumPy NMF sub-instrument discovery, 3s snippets, cross-box bleed recovery, optional handoff to Stage-2 Banquet).
-  - **Stage-2 Banquet (`stage2.py`, `stage2_ui.py`):** invokes `separator/banquet_run.py` in `separator/.venv-banquet` for query-by-example instrument extraction.
+  - **Stage-2 Banquet & PaSST tagger (`stage2.py`, `stage2_ui.py`, `tagger.py`, `tagger_ui.py`):** invokes `separator/banquet_run.py` and `tag_instruments.py` in `separator/.venv-banquet` for PaSST instrument detection and query-by-example extraction.
   - **Visuals & Director:** `scope.py`, `box_options.py`, `chromesthesia.py`, `visual_dynamics.py`, `llm_director.py` + `llm_ui.py` (CLI-first AI Director / optional local Ollama; compact numeric metadata only).
   - **Cache & DB (`cache.py`, `db.py`, `config.py`):** `%LOCALAPPDATA%\DotsEngine\cache-deformer\<model>\<sha256>\` (`<stem>.flac` + `meta.json`), atomic `.tmp-` publish, quarantine incomplete folders (never delete). SQLite index at `dotsengine.sqlite3`.
   - **Audio (`player.py`):** `sounddevice` N-stem mixer with Windows default audio endpoint hot-switching.
@@ -37,6 +37,7 @@ Concise repo resume for fast session orientation. Read this first; open only the
 - **No unprompted downloads, installs, or real-audio separation:** Agents may run headless unit tests, never download model checkpoints or install packages unprompted.
 - **Plain-text chat rule:** In chat replies to the owner, use plain text (no LaTeX, no `$`, no Unicode math symbols).
 - **Honest framing & reporting:** Never claim tests passed without running them. Never market outputs as perfect or true instrument isolation.
+- **Commits:** Whenever doing large scale edits, create and do git commits to track your progress as an Agent. Put an appropiate name to it, do not push, just commit. The threshold for unstaged files is 10, after that, you have to do a git commit (to prevent rewriting the same thing).
 
 ### Fast Orientation Pointers
 Open only what your task touches:
@@ -48,7 +49,7 @@ Open only what your task touches:
 - **Spec / roadmap:** `dotsengine_portable_engine_guide.md` (Section 0) and `.github/skills/dotsengine-workflow/references/guide-map.md`
 
 ## 4. Headless Test Commands (Windows PowerShell)
-- **Desktop (106 tests):**
+- **Desktop (118 tests):**
   `$env:QT_QPA_PLATFORM="offscreen"; desktop\.venv\Scripts\python.exe -m unittest discover -s desktop/tests -v`
 - **Any-instrument (19 tests):**
   `python -m unittest discover -s any-instrument/tests -v`

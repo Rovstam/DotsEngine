@@ -33,6 +33,10 @@ class ExtractInstrumentDialog(QDialog):
         duration_s: float,
         playhead_s: float = 0.0,
         cached_extractions: list[dict] | None = None,
+        initial_name: str | None = None,
+        initial_stem: str | None = None,
+        initial_start_s: float | None = None,
+        initial_end_s: float | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -160,6 +164,20 @@ class ExtractInstrumentDialog(QDialog):
 
         self.clip_radio.toggled.connect(self._sync_enabled)
         self.file_radio.toggled.connect(self._sync_enabled)
+
+        if initial_name is not None:
+            self.name_edit.setText(str(initial_name))
+        if initial_stem is not None:
+            s_idx = self.source_combo.findData(str(initial_stem))
+            if s_idx >= 0:
+                self.source_combo.setCurrentIndex(s_idx)
+        if initial_start_s is not None or initial_end_s is not None:
+            if initial_start_s is not None:
+                self.start_spin.setValue(max(0.0, min(float(initial_start_s), self._duration_s)))
+            if initial_end_s is not None:
+                self.end_spin.setValue(max(0.0, min(float(initial_end_s), self._duration_s)))
+            self.clip_radio.setChecked(True)
+
         self._sync_enabled()
 
     def _use_playhead(self) -> None:

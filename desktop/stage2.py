@@ -116,18 +116,36 @@ def stage2_root(sha: str, model: str | None = None) -> Path:
     return cache.cache_dir(sha, model) / config.STAGE2_CACHE_DIRNAME
 
 
+def format_spans_arg(
+    spans: tuple[tuple[float, float], ...] | list[tuple[float, float]] | None,
+) -> str:
+    """Format (start_s, end_s) spans as '90.000-110.000,180.000-190.000', or '' if empty."""
+    if not spans:
+        return ""
+    parts: list[str] = []
+    for item in spans:
+        a, b = float(item[0]), float(item[1])
+        if b > a:
+            parts.append(f"{max(0.0, a):.3f}-{b:.3f}")
+    return ",".join(parts)
+
+
 def extraction_key(
     instrument_name: str,
     source_stem: str,
     query_sha: str,
     backend: str = "banquet",
     donor_stems: tuple[str, ...] | list[str] | None = None,
+    active_spans: tuple[tuple[float, float], ...] | list[tuple[float, float]] | None = None,
 ) -> str:
     """Deterministic safe cache folder name '<slug>-<sha256[:10]>'."""
     slug = slugify_instrument(instrument_name)
     base = f"{slug}|{source_stem}|{query_sha}|{backend}"
     if donor_stems is not None:
         base += "|" + ",".join(sorted(donor_stems))
+    spans_str = format_spans_arg(active_spans)
+    if spans_str:
+        base += f"|spans:{spans_str}"
     payload = base.encode("utf-8")
     digest = hashlib.sha256(payload).hexdigest()[:10]
     return f"{slug}-{digest}"
@@ -620,6 +638,7 @@ class BanquetJob:
         checkpoint: str | os.PathLike | None = None,
         device: str | None = None,
         timeout_s: float | None = None,
+        active_spans: tuple[tuple[float, float], ...] | list[tuple[float, float]] | None = None,
     ):
         self.sha = sha
         self.model_name = model_name
@@ -629,7 +648,16 @@ class BanquetJob:
         self.query_sha = query_sha
         self.instrument_name = instrument_name
         self.stem_key = f"s2_{slugify_instrument(instrument_name)}"
-        self.key = key or extraction_key(instrument_name, source_stem, query_sha, backend="banquet")
+        self.active_spans: tuple[tuple[float, float], ...] = (
+            tuple((float(a), float(b)) for a, b in active_spans) if active_spans else ()
+        )
+        self.key = key or extraction_key(
+            instrument_name,
+            source_stem,
+            query_sha,
+            backend="banquet",
+            active_spans=self.active_spans or None,
+        )
         self.python_exe = Path(python_exe or config.BANQUET_PYTHON)
         self.worker_script = Path(worker_script or config.BANQUET_WORKER)
         self.banquet_dir = Path(banquet_dir or config.BANQUET_DIR)
@@ -677,6 +705,9 @@ class BanquetJob:
             "--key",
             self.key,
         ]
+        spans_str = format_spans_arg(self.active_spans)
+        if spans_str:
+            cmd.extend(["--spans", spans_str])
         self._t0 = time.perf_counter()
         creationflags = 0
         if os.name == "nt":
@@ -824,17 +855,22 @@ class CrossBoxBanquetJob(BanquetJob):
         checkpoint: str | os.PathLike | None = None,
         device: str | None = None,
         timeout_s: float | None = None,
+        active_spans: tuple[tuple[float, float], ...] | list[tuple[float, float]] | None = None,
     ):
         self.donor_stereos = dict(donor_stereos)
         self.donor_stems = tuple(self.donor_stereos.keys())
         self.sr = int(sr)
         self.base_mode = str(base_mode)
+        resolved_spans = (
+            tuple((float(a), float(b)) for a, b in active_spans) if active_spans else None
+        )
         resolved_key = key or extraction_key(
             instrument_name,
             source_stem,
             query_sha,
             backend="banquet_crossbox",
             donor_stems=self.donor_stems,
+            active_spans=resolved_spans,
         )
         super().__init__(
             sha=sha,
@@ -851,6 +887,7 @@ class CrossBoxBanquetJob(BanquetJob):
             checkpoint=checkpoint,
             device=device,
             timeout_s=timeout_s,
+            active_spans=resolved_spans,
         )
         self.input_path = self.temp_dir / "donor_mix.flac"
 
