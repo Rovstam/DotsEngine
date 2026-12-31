@@ -19,6 +19,7 @@ if str(DESKTOP_DIR) not in sys.path:
 
 from PySide6.QtWidgets import QApplication
 
+import cache
 import config
 import main as app_main
 import player
@@ -335,16 +336,102 @@ class TestOffscreenUI(unittest.TestCase):
             self.assertEqual(len(window._solo_btns), expected_count)
 
     def test_settings_dialog_preserves_model_name(self):
-        settings = dict(ui.DEFAULT_SETTINGS)
-        settings["model_name"] = "htdemucs_6s"
-        settings["deformer_overlap"] = 0.5
-        settings["scan_threads"] = 2
-        dlg = ui.SettingsDialog(settings)
-        self.addCleanup(dlg.close)
-        vals = dlg.values()
-        self.assertEqual(vals["model_name"], "htdemucs_6s")
-        self.assertEqual(vals["deformer_overlap"], 0.5)
-        self.assertEqual(vals["scan_threads"], 2)
+        for dynamic_flag in (True, False):
+            with self.subTest(dynamic_stems=dynamic_flag):
+                settings = dict(ui.DEFAULT_SETTINGS)
+                settings["model_name"] = "htdemucs_6s"
+                settings["deformer_overlap"] = 0.5
+                settings["scan_threads"] = 2
+                settings["dynamic_stems"] = dynamic_flag
+                dlg = ui.SettingsDialog(settings)
+                self.addCleanup(dlg.close)
+                vals = dlg.values()
+                self.assertEqual(vals["model_name"], "htdemucs_6s")
+                self.assertEqual(vals["deformer_overlap"], 0.5)
+                self.assertEqual(vals["scan_threads"], 2)
+                self.assertEqual(vals["dynamic_stems"], dynamic_flag)
+
+    def test_main_window_dynamic_stems_live_toggle(self):
+        sr = 16000
+        n = sr
+        t = np.arange(n, dtype=np.float32) / sr
+
+        def _stereo(l, r=None):
+            l_arr = np.asarray(l, dtype=np.float32)
+            r_arr = l_arr if r is None else np.asarray(r, dtype=np.float32)
+            return np.ascontiguousarray(np.stack((l_arr, r_arr), axis=-1), dtype=np.float32)
+
+        stem_map = {
+            "drums": _stereo(0.4 * np.sin(2.0 * np.pi * 70.0 * t) + 0.35 * np.sin(2.0 * np.pi * 3500.0 * t)),
+            "bass": _stereo(0.3 * np.sin(2.0 * np.pi * 110.0 * t)),
+            "other": _stereo(0.25 * np.sin(2.0 * np.pi * 330.0 * t)),
+            "vocals": np.zeros((n, 2), dtype=np.float32),
+            "guitar": _stereo(0.4 * np.sin(2.0 * np.pi * 440.0 * t), 0.4 * np.sin(2.0 * np.pi * 660.0 * t)),
+            "piano": _stereo(0.25 * np.sin(2.0 * np.pi * 523.25 * t)),
+        }
+        stems = tuple(stem_map.keys())
+        stereo_list = [stem_map[s] for s in stems]
+        mono_list = [np.ascontiguousarray(a.mean(axis=1), dtype=np.float32) for a in stereo_list]
+        raw_song = cache.Song(
+            sha="f" * 64,
+            path=Path("song.wav"),
+            title="Live Toggle Song",
+            duration=1.0,
+            sr=sr,
+            stereo=stereo_list,
+            mono=mono_list,
+            model="htdemucs_6s",
+            stems=stems,
+        )
+
+        initial = dict(ui.DEFAULT_SETTINGS)
+        initial["dynamic_stems"] = False
+        ui.save_settings(initial)
+
+        with (
+            mock.patch.object(player.sd, "OutputStream", _FakeOutputStream),
+            mock.patch.object(ui, "default_output_endpoint_id", return_value="spk-1"),
+        ):
+            window = ui.MainWindow()
+            self.addCleanup(window.close)
+            self.assertFalse(window.dynamic_check.isChecked())
+
+            window._set_song(raw_song)
+            window.player.seek(4000)
+            window.player.play()
+
+            # 1) Toggle ON -> runs DynamicThread asynchronously
+            window.dynamic_check.setChecked(True)
+            self.assertTrue(window._dynamic_worker.wait(10000))
+            for _ in range(50):
+                self._app.processEvents()
+                if not window._busy:
+                    break
+            self.assertFalse(window._busy)
+            self.assertNotIn("vocals", window.song.stems)
+            self.assertIn("drums_low", window.song.stems)
+            self.assertIn("drums_high", window.song.stems)
+            self.assertEqual(len(window._mute_btns), len(window.song.stems))
+            self.assertTrue(window.player.playing)
+            self.assertAlmostEqual(window.player._pos, 4000, delta=200)
+            self.assertIn("dynamic", window.title_label.text().lower())
+
+            first_worker = window._dynamic_worker
+
+            # 2) Toggle OFF -> immediate swap back to 6 raw stems
+            window.dynamic_check.setChecked(False)
+            self._app.processEvents()
+            self.assertIs(window.song, raw_song)
+            self.assertEqual(len(window.song.stems), 6)
+            self.assertEqual(len(window._mute_btns), 6)
+            self.assertTrue(window.player.playing)
+
+            # 3) Toggle ON again -> reuses cached _dynamic_result immediately without new worker
+            window.dynamic_check.setChecked(True)
+            self._app.processEvents()
+            self.assertIs(window._dynamic_worker, first_worker)
+            self.assertIs(window.song, window._dynamic_result.song)
+            self.assertTrue(window.player.playing)
 
     def test_main_window_auto_switches_audio_device(self):
         window = ui.MainWindow()

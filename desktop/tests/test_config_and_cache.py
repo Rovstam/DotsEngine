@@ -68,6 +68,7 @@ class TestConfig(unittest.TestCase):
             "htdemucs_6s": ("demucs", config.DEMUCS_6_STEMS),
         }
         self.assertEqual(set(config.MODELS.keys()), set(expected.keys()))
+        self.assertEqual(list(config.MODELS)[0], "htdemucs_6s")
 
         for name, (backend, stems) in expected.items():
             self.assertEqual(config.model_backend(name), backend)
@@ -75,6 +76,11 @@ class TestConfig(unittest.TestCase):
             self.assertGreater(config.model_estimate_factor(name), 0.0)
 
         self.assertEqual(config.stem_label("ac_guitar"), "Ac Guitar")
+        self.assertEqual(config.stem_label("drums_low"), "Drums Low")
+        self.assertEqual(config.stem_label("drums_high"), "Drums High")
+        self.assertEqual(config.stem_label("other_harm_left"), "Other Harm L")
+        self.assertEqual(config.stem_label("guitar_right"), "Guitar R")
+        self.assertEqual(config.stem_label("piano_center"), "Piano C")
         self.assertEqual(config.stem_label("unknown_stem"), "unknown_stem")
 
         with self.assertRaises(ValueError):
