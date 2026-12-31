@@ -16,6 +16,7 @@ LOG_PATH = DATA_ROOT / "dotsengine-deformer.log"
 CACHE_ROOT = DATA_ROOT / "cache-deformer"
 DB_PATH = CACHE_ROOT / "dotsengine.sqlite3"
 SETTINGS_PATH = DATA_ROOT / "settings-deformer.json"
+PROJECTS_DIR = DATA_ROOT / "projects"
 SCHEMA_VERSION = 1
 
 # Exact output order matching deformer.model.deformer.SLOT_NAMES

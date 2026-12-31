@@ -1,6 +1,7 @@
 """Main window, settings dialog, model selector, and background loader."""
 from __future__ import annotations
 
+from dataclasses import asdict
 import json
 import logging
 import threading
@@ -36,6 +37,8 @@ import db
 import dynamic
 import llm_director
 import llm_ui
+import projects
+import projects_ui
 import scan
 import stage2
 import stage2_ui
@@ -364,6 +367,10 @@ class MainWindow(QMainWindow):
         self._llm_dialog: llm_ui.LLMDirectorDialog | None = None
         self._visual_cues = llm_director.VisualCueTrack()
         self._active_cue_idx: int = -1
+        self._project_store = projects.default_store()
+        self._current_project: projects.Project | None = None
+        self._pending_project_state: dict | None = None
+        self._projects_dialog: projects_ui.ProjectsDialog | None = None
         self.player = None
         self.job = None
         self._loader = None
@@ -405,6 +412,10 @@ class MainWindow(QMainWindow):
         top_root = QVBoxLayout(self._top_panel)
         top_root.setContentsMargins(0, 0, 0, 0)
         top = QHBoxLayout()
+        self.projects_btn = self._button("Projects...", self.open_projects)
+        self.projects_btn.setToolTip("Open Projects manager (Ctrl+P)")
+        self.new_project_btn = self._button("New project...", self.open_new_project)
+        self.new_project_btn.setToolTip("Create a new project (Ctrl+N)")
         self.open_btn = self._button("Open file...", self.open_dialog)
         self.play_btn = self._button("Play", self.toggle_play)
         self.settings_btn = self._button("Settings...", self.open_settings)
@@ -453,6 +464,8 @@ class MainWindow(QMainWindow):
         self.title_label.setStyleSheet("font-weight: bold;")
         self.time_label = QLabel("00:00 / 00:00")
         for w in (
+            self.projects_btn,
+            self.new_project_btn,
             self.open_btn,
             self.play_btn,
             self.settings_btn,
@@ -830,7 +843,7 @@ class MainWindow(QMainWindow):
             raw_exts = [e for e in self._stage2_extractions if e.base_mode == "raw"]
             dyn_exts = [e for e in self._stage2_extractions if e.base_mode == "dynamic"]
             if self.settings.get("dynamic_stems", False) and (not raw_exts or dyn_exts):
-                self._set_song(data, preserve_transport=False)
+                self._set_song(data, preserve_transport=False, defer_project_state=True)
                 self._busy = True
                 self._sync_model_controls()
                 has_dyn_cache = cache.is_dynamic_complete(data.sha, model=data.model)
@@ -950,6 +963,12 @@ class MainWindow(QMainWindow):
             except OSError:
                 log.exception("could not save dynamic stems setting")
             self._sync_model_controls()
+            if self._pending_project_state is not None:
+                pending = self._pending_project_state
+                self._pending_project_state = None
+                self._apply_project_state(pending)
+                if self._current_project is not None:
+                    self.save_current_project(silent=True)
             self.status.showMessage("Dynamic stems analysis cancelled; showing raw stems.")
         elif kind == "ok":
             if (
@@ -984,12 +1003,25 @@ class MainWindow(QMainWindow):
                 or self.song.model != self._raw_song.model
             ):
                 self._set_song(self._raw_song, preserve_transport=False)
+            elif self._pending_project_state is not None:
+                pending = self._pending_project_state
+                self._pending_project_state = None
+                self._apply_project_state(pending)
+                if self._current_project is not None:
+                    self.save_current_project(silent=True)
             self._sync_model_controls()
             self.status.showMessage(
                 "Dynamic stems analysis failed; showing raw stems. Details in dotsengine-deformer.log."
             )
 
-    def _set_song(self, song, *, preserve_transport: bool = False, is_derived: bool = False):
+    def _set_song(
+        self,
+        song,
+        *,
+        preserve_transport: bool = False,
+        is_derived: bool = False,
+        defer_project_state: bool = False,
+    ):
         prev_pos = self.player.position() if (preserve_transport and self.player is not None) else 0
         was_playing = bool(self.player.playing) if (preserve_transport and self.player is not None) else False
         if self.player is not None:
@@ -1039,10 +1071,18 @@ class MainWindow(QMainWindow):
             tag = f"{song.model} + Stage-2"
         else:
             tag = song.model
-        self.title_label.setText(f"{song.title} [{tag}]")
-        self.setWindowTitle(f"{config.APP_NAME} - {song.title} [{tag}]")
+        proj_prefix = f"[{self._current_project.name}] " if self._current_project is not None else ""
+        self.title_label.setText(f"{proj_prefix}{song.title} [{tag}]")
+        self.setWindowTitle(f"{config.APP_NAME} - {proj_prefix}{song.title} [{tag}]")
         self.play_btn.setEnabled(self.player is not None)
         self._apply_gains()
+        if not defer_project_state:
+            if self._pending_project_state is not None:
+                pending = self._pending_project_state
+                self._pending_project_state = None
+                self._apply_project_state(pending)
+            if self._current_project is not None:
+                self.save_current_project(silent=True)
         if preserve_transport and self.player is not None:
             target_pos = min(max(0, prev_pos), self.player.length)
             self.player.seek(target_pos)
@@ -2154,6 +2194,333 @@ class MainWindow(QMainWindow):
             self.status.showMessage(summary_text)
         return summaries
 
+    # ----- projects ------------------------------------------------------
+
+    def _can_delete_project_cache(self, _project: projects.Project) -> tuple[bool, str]:
+        if (
+            self._busy
+            or self.job is not None
+            or self._stage2_job is not None
+            or self._subinst_worker is not None
+            or (self._dynamic_worker is not None and self._dynamic_worker.isRunning())
+            or (self._loader is not None and self._loader.isRunning())
+        ):
+            return False, "Wait for the active load, scan, or extraction to finish before deleting local cache."
+        return True, ""
+
+    def open_projects(self) -> None:
+        if self._projects_dialog is not None:
+            self._projects_dialog.widget.set_active_project_id(
+                self._current_project.id if self._current_project is not None else None
+            )
+            self._projects_dialog.widget.refresh()
+            self._projects_dialog.show()
+            self._projects_dialog.raise_()
+            self._projects_dialog.activateWindow()
+            return
+
+        dlg = projects_ui.ProjectsDialog(
+            self._project_store,
+            active_project_id=self._current_project.id if self._current_project is not None else None,
+            audio_filter=config.AUDIO_FILTER,
+            default_model_name=self._selected_model(),
+            default_dynamic_stems=bool(self.settings.get("dynamic_stems", config.DYNAMIC_STEMS_DEFAULT)),
+            can_delete_cache_fn=self._can_delete_project_cache,
+            close_on_load=True,
+            parent=self,
+        )
+        dlg.widget.project_load_requested.connect(self.load_project)
+        dlg.widget.project_save_requested.connect(lambda _pid: self.save_current_project(silent=False))
+        dlg.widget.project_renamed.connect(self._on_project_renamed)
+        dlg.widget.project_cache_deleted.connect(self._on_project_cache_deleted)
+        dlg.widget.project_deleted.connect(self._on_project_deleted)
+        dlg.widget.status_message.connect(lambda msg: self.status.showMessage(msg))
+        dlg.finished.connect(lambda _res: setattr(self, "_projects_dialog", None))
+        self._projects_dialog = dlg
+        dlg.show()
+
+    def open_new_project(self) -> projects.Project | None:
+        if (
+            self._busy
+            or self.job is not None
+            or self._stage2_job is not None
+            or self._subinst_worker is not None
+        ):
+            self.status.showMessage("Busy: wait for the current load or scan before creating a project.")
+            return None
+        dlg = projects_ui.NewProjectDialog(self, audio_filter=config.AUDIO_FILTER)
+        if not dlg.exec():
+            return None
+        vals = dlg.values()
+        proj = self._project_store.create_project(
+            vals["name"],
+            audio_path=vals["audio_path"],
+            model_name=self._selected_model(),
+            dynamic_stems=bool(self.settings.get("dynamic_stems", config.DYNAMIC_STEMS_DEFAULT)),
+            notes=vals["notes"],
+        )
+        self.status.showMessage(f"Created project '{proj.name}'.")
+        if self._projects_dialog is not None:
+            self._projects_dialog.widget.refresh()
+        if vals["load_now"]:
+            self.load_project(proj)
+        return proj
+
+    def _snapshot_project_state(self) -> dict:
+        state: dict = {
+            "scope_columns": int(self.settings.get("scope_columns", config.SCOPE_COLUMNS_DEFAULT)),
+            "volume": int(self.volume.value()),
+        }
+        if self.song is not None and self.song.stems:
+            stems = list(self.song.stems)
+            order = self.scope.box_order()
+            state["box_order"] = [stems[i] for i in order if 0 <= i < len(stems)]
+            styles: dict[str, dict] = {}
+            for i, stem_name in enumerate(stems):
+                style_dict = asdict(self.scope.box_style(i))
+                if isinstance(style_dict.get("custom_color"), tuple):
+                    style_dict["custom_color"] = list(style_dict["custom_color"])
+                styles[stem_name] = style_dict
+            state["box_styles"] = styles
+            state["mute"] = [stems[i] for i, flag in enumerate(self._mute) if flag and i < len(stems)]
+            state["solo"] = [stems[i] for i, flag in enumerate(self._solo) if flag and i < len(stems)]
+            if not self._visual_cues.is_empty():
+                state["visual_cues"] = [
+                    {
+                        "time_s": float(c.time_s),
+                        "label": str(c.label or ""),
+                        "styles": {str(k): dict(v) for k, v in (c.styles or {}).items()},
+                    }
+                    for c in getattr(self._visual_cues, "_cues", ())
+                ]
+            else:
+                state["visual_cues"] = []
+        return state
+
+    def _apply_project_state(self, state: dict) -> None:
+        if not isinstance(state, dict):
+            return
+        if "scope_columns" in state:
+            try:
+                cols = min(
+                    max(int(state["scope_columns"]), config.SCOPE_COLUMNS_MIN),
+                    config.SCOPE_COLUMNS_MAX,
+                )
+                self.settings["scope_columns"] = cols
+                self._apply_graphics_quality()
+            except (TypeError, ValueError):
+                pass
+        if "volume" in state:
+            try:
+                vol = min(max(int(state["volume"]), 0), 100)
+                self.volume.setValue(vol)
+            except (TypeError, ValueError):
+                pass
+        if self.song is None or not self.song.stems:
+            return
+        stem_to_idx = {name: i for i, name in enumerate(self.song.stems)}
+        if isinstance(state.get("box_order"), list):
+            req_order = [stem_to_idx[s] for s in state["box_order"] if s in stem_to_idx]
+            if req_order:
+                self.scope.set_box_order(req_order)
+        if isinstance(state.get("box_styles"), dict):
+            for stem_name, patch in state["box_styles"].items():
+                idx = stem_to_idx.get(stem_name)
+                if idx is not None and isinstance(patch, dict):
+                    clean_patch = dict(patch)
+                    if isinstance(clean_patch.get("custom_color"), list) and len(clean_patch["custom_color"]) == 3:
+                        clean_patch["custom_color"] = tuple(int(c) for c in clean_patch["custom_color"])
+                    self.scope.update_boxes_fields([idx], clean_patch)
+        if isinstance(state.get("mute"), list):
+            mute_set = set(state["mute"])
+            for i, btn in enumerate(self._mute_btns):
+                want = self.song.stems[i] in mute_set
+                btn.blockSignals(True)
+                btn.setChecked(want)
+                btn.blockSignals(False)
+                if i < len(self._mute):
+                    self._mute[i] = want
+        if isinstance(state.get("solo"), list):
+            solo_set = set(state["solo"])
+            for i, btn in enumerate(self._solo_btns):
+                want = self.song.stems[i] in solo_set
+                btn.blockSignals(True)
+                btn.setChecked(want)
+                btn.blockSignals(False)
+                if i < len(self._solo):
+                    self._solo[i] = want
+        if isinstance(state.get("visual_cues"), list):
+            cues: list[llm_director.VisualCue] = []
+            for item in state["visual_cues"]:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    cues.append(
+                        llm_director.VisualCue(
+                            time_s=float(item.get("time_s", 0.0)),
+                            label=str(item.get("label") or ""),
+                            styles=dict(item.get("styles") or {}),
+                        )
+                    )
+                except (TypeError, ValueError):
+                    continue
+            self._visual_cues.set_cues(cues)
+            self._active_cue_idx = -1
+            if self._llm_dialog is not None:
+                self._llm_dialog.set_cue_count(len(self._visual_cues))
+        self._apply_gains()
+
+    def save_current_project(self, silent: bool = False) -> projects.Project | None:
+        if self._current_project is None:
+            if not silent:
+                self.status.showMessage("No active project to save.")
+            return None
+        proj = self._current_project
+        existing_state = dict(proj.state) if isinstance(proj.state, dict) else {}
+        known_shas = list(existing_state.get("known_shas", [])) if isinstance(existing_state.get("known_shas"), list) else []
+        if self.song is not None:
+            if self.song.path:
+                proj.audio_path = str(self.song.path)
+            if self.song.sha:
+                proj.song_sha = str(self.song.sha)
+                if self.song.sha not in known_shas:
+                    known_shas.append(self.song.sha)
+            proj.model_name = str(self.song.model)
+            proj.dynamic_stems = bool(self.dynamic_check.isChecked())
+        snap = self._snapshot_project_state()
+        existing_state.update(snap)
+        if known_shas:
+            existing_state["known_shas"] = known_shas
+        proj.state = existing_state
+        try:
+            saved = self._project_store.save_project(proj, touch=True)
+            self._current_project = saved
+            if not silent:
+                self.status.showMessage(f"Saved project '{saved.name}'.")
+            return saved
+        except Exception as exc:
+            log.exception("could not save project %s", proj.id)
+            if not silent:
+                self.status.showMessage(f"Could not save project: {exc}")
+            return None
+
+    def load_project(self, project: projects.Project) -> None:
+        if (
+            self._busy
+            or self.job is not None
+            or self._stage2_job is not None
+            or self._subinst_worker is not None
+        ):
+            self.status.showMessage("Busy: wait for the current load or scan before switching projects.")
+            return
+        if self._current_project is not None and self._current_project.id != project.id:
+            self.save_current_project(silent=True)
+
+        self._current_project = project
+        self._pending_project_state = dict(project.state) if isinstance(project.state, dict) else None
+
+        if project.model_name and project.model_name in config.MODELS:
+            idx = self.model_combo.findData(project.model_name)
+            if idx >= 0 and idx != self.model_combo.currentIndex():
+                self.model_combo.blockSignals(True)
+                self.model_combo.setCurrentIndex(idx)
+                self.model_combo.blockSignals(False)
+                self.settings["model_name"] = project.model_name
+        if bool(self.dynamic_check.isChecked()) != bool(project.dynamic_stems):
+            self.dynamic_check.blockSignals(True)
+            self.dynamic_check.setChecked(bool(project.dynamic_stems))
+            self.dynamic_check.blockSignals(False)
+            self.settings["dynamic_stems"] = bool(project.dynamic_stems)
+
+        if self._projects_dialog is not None:
+            self._projects_dialog.widget.set_active_project_id(project.id)
+
+        if project.audio_path and Path(project.audio_path).is_file():
+            self.status.showMessage(f"Loading project '{project.name}'...")
+            self.open_path(project.audio_path)
+            return
+
+        self._unload_song()
+        if self._pending_project_state is not None:
+            pending = self._pending_project_state
+            self._pending_project_state = None
+            self._apply_project_state(pending)
+        if project.audio_path:
+            self.status.showMessage(f"Opened project '{project.name}' (audio file missing: {project.audio_path}).")
+        else:
+            self.status.showMessage(f"Opened project '{project.name}' (no audio file attached).")
+
+    def _unload_song(self) -> None:
+        if self.player is not None:
+            self.player.close()
+            self.player = None
+        self.song = None
+        self._raw_song = None
+        self._dynamic_result = None
+        self._stage2_extractions.clear()
+        self._stage2_queue.clear()
+        self._visual_cues.clear()
+        self._active_cue_idx = -1
+        if self._llm_dialog is not None:
+            self._llm_dialog.set_cue_count(0)
+        self.scope.set_song([], [], 44100)
+        self._rebuild_stem_controls(config.model_stems(self._selected_model()))
+        self.play_btn.setEnabled(False)
+        self.play_btn.setText("Play")
+        self.seek.setValue(0)
+        self.time_label.setText("00:00 / 00:00")
+        if self._current_project is not None:
+            self.title_label.setText(f"[{self._current_project.name}] No song loaded")
+            self.setWindowTitle(f"{config.APP_NAME} - [{self._current_project.name}]")
+        else:
+            self.title_label.setText("No song loaded")
+            self.setWindowTitle(config.APP_NAME)
+        self._sync_model_controls()
+
+    def _on_project_cache_deleted(self, result: projects.CacheDeleteResult) -> None:
+        matches_active = False
+        if self.song is not None:
+            if result.song_sha and self.song.sha == result.song_sha:
+                matches_active = True
+            elif self._current_project is not None and self._current_project.id == result.project_id:
+                matches_active = True
+        if matches_active:
+            self._unload_song()
+            self.status.showMessage(
+                f"Local cache deleted ({projects.format_bytes(result.freed_bytes)} freed); unloaded active song."
+            )
+
+    def _on_project_deleted(self, project_id: str) -> None:
+        if self._current_project is not None and self._current_project.id == project_id:
+            self._current_project = None
+            self._pending_project_state = None
+            if self.song is not None:
+                tag = (
+                    f"{self.song.model} / {len(self.song.stems)} dynamic"
+                    if self._dynamic_result is not None and self.song is self._dynamic_result.song
+                    else self.song.model
+                )
+                self.title_label.setText(f"{self.song.title} [{tag}]")
+                self.setWindowTitle(f"{config.APP_NAME} - {self.song.title} [{tag}]")
+            else:
+                self.title_label.setText("No song loaded")
+                self.setWindowTitle(config.APP_NAME)
+
+    def _on_project_renamed(self, project: projects.Project) -> None:
+        if self._current_project is not None and self._current_project.id == project.id:
+            self._current_project = project
+            if self.song is not None:
+                tag = (
+                    f"{self.song.model} / {len(self.song.stems)} dynamic"
+                    if self._dynamic_result is not None and self.song is self._dynamic_result.song
+                    else self.song.model
+                )
+                self.title_label.setText(f"[{project.name}] {self.song.title} [{tag}]")
+                self.setWindowTitle(f"{config.APP_NAME} - [{project.name}] {self.song.title} [{tag}]")
+            else:
+                self.title_label.setText(f"[{project.name}] No song loaded")
+                self.setWindowTitle(f"{config.APP_NAME} - [{project.name}]")
+
     # ----- settings, keys, drag and drop, close --------------------------
 
     def _apply_graphics_quality(self):
@@ -2201,6 +2568,14 @@ class MainWindow(QMainWindow):
             return
         if key == int(Qt.Key.Key_K) and bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier):
             self.open_ai_director()
+            event.accept()
+            return
+        if key == int(Qt.Key.Key_P) and bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            self.open_projects()
+            event.accept()
+            return
+        if key == int(Qt.Key.Key_N) and bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            self.open_new_project()
             event.accept()
             return
         if key == int(Qt.Key.Key_R) and event.modifiers() == Qt.KeyboardModifier.NoModifier:
@@ -2261,9 +2636,14 @@ class MainWindow(QMainWindow):
                 self.status.showMessage("Still analyzing dynamic stems; close again when it finishes.")
                 event.ignore()
                 return
+        if self._current_project is not None and self.song is not None:
+            self.save_current_project(silent=True)
         if self.player is not None:
             self.player.close()
             self.player = None
+        if self._projects_dialog is not None:
+            self._projects_dialog.close()
+            self._projects_dialog = None
         if self._llm_dialog is not None:
             self._llm_dialog.close()
             self._llm_dialog = None

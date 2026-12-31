@@ -77,3 +77,27 @@ def record_song(sha, path, title, duration, model, scanned_at, stem_files) -> No
             "file=excluded.file, tier=excluded.tier",
             [(sha, model, name, file) for name, file in stem_files],
         )
+
+
+def delete_song_records(sha: str) -> int:
+    """Delete song rows (and cascading stem rows) for the given SHA.
+
+    Returns 0 without creating the DB file if sha is blank or DB does not exist.
+    """
+    if not sha or not Path(config.DB_PATH).is_file():
+        return 0
+    with closing(_connect()) as con, con:
+        cur = con.execute("DELETE FROM songs WHERE hash = ?", (sha,))
+        return int(cur.rowcount or 0)
+
+
+def find_song_hashes_by_path(path: str) -> list[str]:
+    """Return distinct cached song SHAs recorded for the given source audio path."""
+    if not path or not Path(config.DB_PATH).is_file():
+        return []
+    with closing(_connect()) as con:
+        rows = con.execute(
+            "SELECT DISTINCT hash FROM songs WHERE path = ?",
+            (str(path),),
+        ).fetchall()
+    return [str(r[0]) for r in rows if r and r[0]]
