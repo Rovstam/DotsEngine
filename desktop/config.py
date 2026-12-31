@@ -66,6 +66,7 @@ _STEM_SUFFIX_LABELS = (
     ("_perc", "Perc"),
     ("_low", "Low"),
     ("_high", "High"),
+    ("_residual", "Residual"),
 )
 
 META_FILE = "meta.json"
@@ -142,6 +143,32 @@ DYNAMIC_HPSS_KERNEL = 17
 DYNAMIC_CACHE_DIRNAME = "dynamic"
 DYNAMIC_CACHE_VERSION = 1
 
+# Stage-2 Banquet query-by-example instrument extraction (optional complementary tool)
+INSTRUMENTS_DIR = DATA_ROOT / "instruments"
+STAGE2_CACHE_DIRNAME = "stage2"
+STAGE2_CACHE_VERSION = 1
+BANQUET_REPO_URL = "https://github.com/kwatcharasupat/query-bandit"
+BANQUET_ZENODO_URL = "https://zenodo.org/records/13694558"
+BANQUET_DIR = Path(
+    os.environ.get("BANQUET_DIR") or (DESKTOP_DIR.parent / "separator" / "query-bandit")
+)
+BANQUET_PYTHON = Path(
+    os.environ.get("BANQUET_PYTHON")
+    or (
+        DESKTOP_DIR.parent
+        / "separator"
+        / ".venv-banquet"
+        / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    )
+)
+BANQUET_WORKER = DESKTOP_DIR.parent / "separator" / "banquet_run.py"
+BANQUET_CHECKPOINT = Path(
+    os.environ.get("BANQUET_CHECKPOINT")
+    or (DESKTOP_DIR.parent / "separator" / "checkpoints" / "ev-pre-aug.ckpt")
+)
+BANQUET_DEVICE = (os.environ.get("BANQUET_DEVICE") or "cpu").strip() or "cpu"
+BANQUET_TIMEOUT_S = int(os.environ.get("BANQUET_TIMEOUT_S") or "900")
+
 DEFORMER_REPO_URL = "https://github.com/facebookresearch/DeFormer"
 DEFORMER_HF_BASE_URL = "https://huggingface.co/facebook/DeFormer/resolve/main"
 DEFORMER_DIR = Path(os.environ.get("DEFORMER_DIR") or (DESKTOP_DIR / "DeFormer"))
@@ -190,6 +217,8 @@ def stem_label(name: str) -> str:
     """Return the human-readable display label for a stem name."""
     if name in STEM_LABELS:
         return STEM_LABELS[name]
+    if name.startswith("s2_") and len(name) > 3:
+        return name[3:].replace("_", " ").title()
     for suffix, label_suffix in _STEM_SUFFIX_LABELS:
         if name.endswith(suffix) and len(name) > len(suffix):
             base = name[: -len(suffix)]

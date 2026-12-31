@@ -1439,46 +1439,79 @@ class ScopeGrid(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, bool(self._gfx["antialiasing"]))
         painter.setBrush(Qt.BrushStyle.NoBrush)
 
-        # Expanding shockwave ripples
+        # Bold expanding shockwave rings
         for ripple in dyn.ripples:
             age = max(0.0, min(1.0, ripple.age))
-            fade = (1.0 - age) ** 1.5
-            r_px = min_dim * (0.12 + 0.34 * age)
-            alpha = int(min(220, 210 * ripple.strength * fade))
+            fade = (1.0 - age) ** 1.3
+            r_px = min_dim * (0.10 + 0.40 * age)
+            alpha = int(min(235, 235 * ripple.strength * fade))
             if alpha <= 4:
                 continue
             rc = QColor(ripple.rgb[0], ripple.rgb[1], ripple.rgb[2], alpha)
-            painter.setPen(QPen(rc, max(1.0, float(lw) * (1.2 - 0.5 * age))))
+            pen_w = max(1.5, 3.0 - age * 1.0)
+            painter.setPen(QPen(rc, pen_w))
             painter.drawEllipse(QPointF(cx, cy), r_px, r_px)
 
-        # Symmetrical vertical spark needles from mid/high bands
-        bands = dyn.bands
-        high_slice = bands[len(bands) // 3:] if len(bands) >= 6 else bands
-        high_energy = float(np.max(high_slice)) if high_slice.size else 0.0
-        if dyn.hit_level > 0.05 or high_energy > 0.08:
-            n_sparks = high_slice.size
+        # Bold symmetrical percussion burst needles driven by fast 60 FPS spark detector
+        spark_e = float(dyn.spark_energy)
+        if spark_e > 0.04:
+            profile = dyn.spark_profile
+            n_sparks = profile.size
             if n_sparks > 0:
-                pad_x = 12.0
+                pad_x = 10.0
                 usable_w = max(12.0, w - 2.0 * pad_x)
-                max_half = max(6.0, h * 0.42)
-                boost = 0.35 + dyn.hit_level * 0.9
+                max_half = max(10.0, h * 0.44)  # up to ~88% of total box height
+
+                # Brief subtle center flash core on impact
+                flash_alpha = int(min(180, spark_e * 175))
+                if flash_alpha > 8:
+                    flash_r = max(4.0, min_dim * (0.04 + 0.08 * spark_e))
+                    if self._gfx["gradients"]:
+                        fgrad = QRadialGradient(cx, cy, flash_r)
+                        fgrad.setColorAt(0.0, QColor(255, 255, 255, flash_alpha))
+                        fgrad.setColorAt(0.45, QColor(base_color.red(), base_color.green(), base_color.blue(), int(flash_alpha * 0.7)))
+                        fgrad.setColorAt(1.0, QColor(base_color.red(), base_color.green(), base_color.blue(), 0))
+                        painter.setBrush(QBrush(fgrad))
+                    else:
+                        painter.setBrush(QColor(base_color.red(), base_color.green(), base_color.blue(), int(flash_alpha * 0.6)))
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.drawEllipse(QPointF(cx, cy), flash_r, flash_r)
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+
+                center_idx = (n_sparks - 1) * 0.5
+                half_span = max(1.0, center_idx)
                 for idx in range(n_sparks):
-                    val = float(high_slice[idx])
-                    if val < 0.04:
+                    val = float(profile[idx])
+                    if val < 0.05:
                         continue
-                    half_len = min(max_half, val * boost * style.gain_scale * max_half)
+                    # Weight taller toward center like an explosive percussion shockburst
+                    dist_norm = abs(idx - center_idx) / half_span
+                    center_weight = 1.0 - 0.42 * (dist_norm ** 1.35)
+                    half_len = min(max_half, val * spark_e * center_weight * style.gain_scale * max_half)
+                    if half_len < 2.0:
+                        continue
                     sx = x0 + pad_x + (idx + 0.5) * (usable_w / n_sparks)
-                    spark_alpha = int(min(240, 80 + val * 160))
+                    spark_alpha = int(min(255, 95 + spark_e * val * 160))
+
+                    # Outer colored glow stroke
                     sc = QColor(base_color.red(), base_color.green(), base_color.blue(), spark_alpha)
-                    painter.setPen(QPen(sc, max(1, lw)))
+                    painter.setPen(QPen(sc, max(2, lw + 1)))
                     painter.drawLine(QPointF(sx, cy - half_len), QPointF(sx, cy + half_len))
+
+                    # Bright hot core needle
+                    if half_len > 6.0:
+                        core_col = base_color.lighter(155)
+                        core_col.setAlpha(min(255, int(spark_alpha * 0.95)))
+                        painter.setPen(QPen(core_col, max(1, lw)))
+                        painter.drawLine(QPointF(sx, cy - half_len * 0.72), QPointF(sx, cy + half_len * 0.72))
+
                     if self._gfx["spark_tips"]:
-                        tip = base_color.lighter(140)
+                        tip = base_color.lighter(165)
                         tip.setAlpha(spark_alpha)
                         painter.setBrush(tip)
                         painter.setPen(Qt.PenStyle.NoPen)
-                        painter.drawEllipse(QPointF(sx, cy - half_len), 1.8, 1.8)
-                        painter.drawEllipse(QPointF(sx, cy + half_len), 1.8, 1.8)
+                        painter.drawEllipse(QPointF(sx, cy - half_len), 2.2, 2.2)
+                        painter.drawEllipse(QPointF(sx, cy + half_len), 2.2, 2.2)
                         painter.setBrush(Qt.BrushStyle.NoBrush)
 
         painter.restore()

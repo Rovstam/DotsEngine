@@ -1,0 +1,99 @@
+# MSST-compatible configuration for Stage-2 `other`-Splitter using SCNet.
+# Splits Stage-1 `htdemucs_6s` `other` stem into 6 focused electronic/orchestral buckets.
+
+audio:
+  chunk_size: 485100
+  sample_rate: 44100
+  num_channels: 2
+  dim_f: 2048
+  hop_length: 1024
+  n_fft: 4096
+  min_mean_abs: 0.001
+
+model:
+  sources:
+    - synth_lead
+    - synth_pad
+    - bell_pluck
+    - strings
+    - brass
+    - other_residual
+  audio_channels: 2
+  dims:
+    - 4
+    - 32
+    - 64
+    - 128
+  nfft: 4096
+  hop_size: 1024
+  win_size: 4096
+  normalized: true
+  band_SR:
+    - 0.175
+    - 0.392
+    - 0.433
+  bandsplit_ratios:
+    - 0.175
+    - 0.392
+    - 0.433
+  band_stride:
+    - 1
+    - 4
+    - 16
+  band_kernel:
+    - 3
+    - 4
+    - 16
+  conv_depths:
+    - 3
+    - 2
+    - 1
+  compress: 4
+  conv_kernel: 3
+  num_dplayer: 6
+  layers: 6
+  expand: 1
+
+training:
+  batch_size: 4
+  grad_accum_steps: 4
+  gradient_accumulation_steps: 4
+  lr: 3.0e-4
+  optimizer: adamw
+  weight_decay: 0.01
+  num_epochs: 120
+  num_steps: 1000
+  ema_momentum: 0.999
+  use_amp: true
+  coarse_loss_clip: true
+  patience: 10
+  reduce_factor: 0.5
+  instruments:
+    - synth_lead
+    - synth_pad
+    - bell_pluck
+    - strings
+    - brass
+    - other_residual
+  target_instrument: null
+  seed: 42
+  augmentations:
+    enable: true
+    loudness: true
+    loudness_min: 0.5
+    loudness_max: 1.5
+    mixup: true
+    mixup_probs:
+      - 0.2
+      - 0.02
+    channel_swap: true
+    pitch_shift:
+      enable: true
+      prob: 0.25
+      semitones_min: -2
+      semitones_max: 2
+    random_stem_remix: true
+
+inference:
+  num_overlap: 2
+  batch_size: 1

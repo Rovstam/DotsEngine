@@ -35,6 +35,8 @@ import config
 import db
 import dynamic
 import scan
+import stage2
+import stage2_ui
 from player import Player, default_output_endpoint_id, refresh_audio_backend
 from scope import ScopeGrid
 
@@ -317,6 +319,8 @@ class MainWindow(QMainWindow):
         self._raw_song = None
         self._dynamic_result = None
         self._dynamic_worker = None
+        self._stage2_job = None
+        self._stage2_extractions: list[stage2.Stage2Extraction] = []
         self.player = None
         self.job = None
         self._loader = None
@@ -385,6 +389,12 @@ class MainWindow(QMainWindow):
         self.rescan_btn.setVisible(False)
         self.rescan_btn.setEnabled(False)
 
+        self.extract_btn = self._button("Extract instrument...", self.open_extract_instrument)
+        self.extract_btn.setEnabled(False)
+        self.extract_btn.setToolTip(
+            "Extract a specific instrument out of a stem using a reference clip (Stage-2 Banquet)."
+        )
+
         self.title_label = QLabel("No song loaded")
         self.title_label.setStyleSheet("font-weight: bold;")
         self.time_label = QLabel("00:00 / 00:00")
@@ -395,6 +405,7 @@ class MainWindow(QMainWindow):
             model_label,
             self.model_combo,
             self.dynamic_check,
+            self.extract_btn,
             self.rescan_btn,
         ):
             top.addWidget(w)
@@ -509,9 +520,11 @@ class MainWindow(QMainWindow):
             self.scope.set_stem_states(self._mute, self._solo)
 
     def _sync_model_controls(self):
-        busy = self._busy or self.job is not None
+        busy = self._busy or self.job is not None or self._stage2_job is not None
         self.model_combo.setEnabled(not busy)
         self.dynamic_check.setEnabled(not busy)
+        if hasattr(self, "extract_btn"):
+            self.extract_btn.setEnabled(self.song is not None and not busy)
         selected = self._selected_model()
         if self.song is None:
             self.rescan_btn.setVisible(False)
@@ -597,6 +610,8 @@ class MainWindow(QMainWindow):
     def _on_cancel_clicked(self):
         if self.job is not None:
             self.cancel_scan()
+        elif self._stage2_job is not None:
+            self.cancel_stage2()
         elif self._dynamic_worker is not None and self._dynamic_worker.isRunning():
             self._dynamic_worker.cancel()
             self.cancel_btn.setEnabled(False)
@@ -716,13 +731,32 @@ class MainWindow(QMainWindow):
                 cancel_text="Cancel dynamic",
             )
 
+    def _load_cached_stage2(self, raw_song: cache.Song) -> list[stage2.Stage2Extraction]:
+        metas = stage2.list_stage2_extractions(raw_song.sha, model=raw_song.model)
+        loaded: list[stage2.Stage2Extraction] = []
+        for meta in metas:
+            key = str(meta.get("key") or "")
+            if not key:
+                continue
+            try:
+                loaded.append(stage2.load_stage2_extraction(raw_song.sha, key, model=raw_song.model))
+            except Exception:
+                log.warning("could not load cached Stage-2 extraction %s", key, exc_info=True)
+        return loaded
+
     def _on_loaded(self, payload):
         kind, data = payload
         if kind == "cached":
             self._raw_song = data
             self._dynamic_result = None
-            self._set_song(data, preserve_transport=False)
-            if self.settings.get("dynamic_stems", False):
+            self._stage2_extractions = self._load_cached_stage2(data)
+            display_song = (
+                stage2.apply_stage2_to_song(data, self._stage2_extractions)
+                if self._stage2_extractions
+                else data
+            )
+            self._set_song(display_song, preserve_transport=False)
+            if self.settings.get("dynamic_stems", False) and not self._stage2_extractions:
                 self._busy = True
                 self._sync_model_controls()
                 has_dyn_cache = cache.is_dynamic_complete(data.sha, model=data.model)
@@ -749,7 +783,13 @@ class MainWindow(QMainWindow):
                 self._busy = False
                 self._hide_activity()
                 self._sync_model_controls()
-                self.status.showMessage(f"Loaded from cache ({data.model}, no model run): {data.title}")
+                if self._stage2_extractions:
+                    names = ", ".join(ext.instrument_name for ext in self._stage2_extractions)
+                    self.status.showMessage(
+                        f"Loaded from cache ({data.model} + Stage-2: {names}): {data.title}"
+                    )
+                else:
+                    self.status.showMessage(f"Loaded from cache ({data.model}, no model run): {data.title}")
         elif kind == "scan":
             path, sha, duration, model_name = data
             self._begin_scan(path, sha, duration, model_name)
@@ -1067,6 +1107,156 @@ class MainWindow(QMainWindow):
         if self.player is not None and not self.player.is_stream_active():
             self._reopen_audio("Audio output stream reconnected.")
 
+    def open_extract_instrument(self):
+        if self.song is None or self._raw_song is None or self._busy or self.job is not None or self._stage2_job is not None:
+            return
+        playhead_s = (
+            self.player.position() / float(self.song.sr)
+            if (self.player is not None and self.song.sr)
+            else 0.0
+        )
+        cached = stage2.list_stage2_extractions(self._raw_song.sha, model=self._raw_song.model)
+        dlg = stage2_ui.ExtractInstrumentDialog(
+            stems=self._raw_song.stems,
+            duration_s=self._raw_song.duration,
+            playhead_s=playhead_s,
+            cached_extractions=cached,
+            parent=self,
+        )
+        if not dlg.exec():
+            return
+        vals = dlg.values()
+        inst_name = vals["instrument_name"]
+        source_stem = vals["source_stem"]
+        if source_stem not in self._raw_song.stems:
+            self.status.showMessage(f"Source stem {source_stem!r} not found.")
+            return
+        src_idx = self._raw_song.stems.index(source_stem)
+        try:
+            if vals["use_clip"]:
+                query_path = stage2.save_reference_clip(
+                    self._raw_song.stereo[src_idx],
+                    self._raw_song.sr,
+                    vals["start_s"],
+                    vals["end_s"],
+                    inst_name,
+                )
+            else:
+                query_path = Path(vals["query_path"])
+                if not query_path.is_file():
+                    self.status.showMessage("Select a valid reference audio file.")
+                    return
+            query_sha = cache.file_sha256(query_path)
+        except Exception as exc:
+            log.exception("could not prepare reference query clip")
+            self.status.showMessage(f"Reference clip error: {exc}")
+            return
+
+        key = stage2.extraction_key(inst_name, source_stem, query_sha, backend="banquet")
+        if stage2.is_stage2_complete(self._raw_song.sha, key, model=self._raw_song.model):
+            self._apply_stage2_key(key, inst_name, from_cache=True)
+            return
+
+        input_path = cache.cache_dir(self._raw_song.sha, model=self._raw_song.model) / f"{source_stem}.flac"
+        if not input_path.is_file():
+            self.status.showMessage(f"Cached source stem missing: {input_path.name}")
+            return
+
+        job = stage2.BanquetJob(
+            sha=self._raw_song.sha,
+            model_name=self._raw_song.model,
+            source_stem=source_stem,
+            input_path=input_path,
+            query_path=query_path,
+            query_sha=query_sha,
+            instrument_name=inst_name,
+            key=key,
+        )
+        self._stage2_job = job
+        self._busy = True
+        self._sync_model_controls()
+        self._show_activity(
+            f"Extracting {inst_name}: Starting Banquet...",
+            fraction=0.0,
+            cancellable=True,
+            cancel_text="Cancel",
+        )
+        try:
+            job.start()
+        except Exception as exc:
+            log.exception("could not start Banquet extraction")
+            self._fail_stage2(job, str(exc))
+            return
+        self.status.showMessage(f"Extracting {inst_name} from {source_stem} using Banquet...")
+
+    def _apply_stage2_key(self, key: str, inst_name: str, *, from_cache: bool = False):
+        if self._raw_song is None:
+            return
+        try:
+            ext = stage2.load_stage2_extraction(self._raw_song.sha, key, model=self._raw_song.model)
+        except Exception as exc:
+            log.exception("failed to load Stage-2 extraction %s", key)
+            self.status.showMessage(f"Could not load extracted instrument: {exc}")
+            return
+        self._stage2_extractions = [e for e in self._stage2_extractions if e.key != key]
+        self._stage2_extractions.append(ext)
+        combined = stage2.apply_stage2_to_song(self._raw_song, self._stage2_extractions)
+        self._set_song(combined, preserve_transport=True)
+        suffix = " (loaded from cache)" if from_cache else " (saved to cache)"
+        self.status.showMessage(f"Extracted {inst_name} from {ext.source_stem}{suffix}.")
+
+    def _poll_stage2(self, job: stage2.BanquetJob):
+        result = job.poll()
+        if result is None:
+            self.scan_label.setText(f"Extracting {job.instrument_name}: {job.progress_text()}")
+            self.scan_bar.setValue(int(job.fraction() * 1000))
+            return
+        kind, payload = result
+        if kind == "done":
+            self._stage2_job = None
+            self._hide_activity()
+            job.finish()
+            try:
+                stage2.publish_stage2(job.temp_dir, job.sha, job.key, model=job.model_name, replace_existing=True)
+            except Exception as exc:
+                log.exception("could not publish Stage-2 extraction")
+                cache.discard_temp(job.temp_dir)
+                self._busy = False
+                self._sync_model_controls()
+                self.status.showMessage(f"Stage-2 result could not be saved: {exc}")
+                return
+            self._busy = False
+            self._sync_model_controls()
+            self._apply_stage2_key(job.key, job.instrument_name, from_cache=False)
+        elif kind == "cancelled":
+            self.cancel_stage2()
+        else:
+            self._fail_stage2(job, str(payload))
+
+    def _fail_stage2(self, job: stage2.BanquetJob, text: str):
+        self._stage2_job = None
+        self._hide_activity()
+        self._busy = False
+        self._sync_model_controls()
+        job.cancel()
+        log.error("Stage-2 extraction failed: %s", text)
+        first = text.strip().splitlines()[-1] if text.strip() else "unknown error"
+        self.status.showMessage(f"Extraction failed: {first}")
+
+    def cancel_stage2(self):
+        if self._stage2_job is None:
+            return
+        job = self._stage2_job
+        self._stage2_job = None
+        self._hide_activity()
+        self._busy = False
+        self._sync_model_controls()
+        removed = job.cancel()
+        if removed:
+            self.status.showMessage("Instrument extraction cancelled; temporary files removed.")
+        else:
+            self.status.showMessage(f"Instrument extraction cancelled, but {job.temp_dir} could not be removed.")
+
     # ----- transport -----------------------------------------------------
 
     def _on_tick(self):
@@ -1076,6 +1266,9 @@ class MainWindow(QMainWindow):
         job = self.job
         if job is not None:
             self._poll_scan(job)
+        s2_job = self._stage2_job
+        if s2_job is not None:
+            self._poll_stage2(s2_job)
         self._check_audio_device(now)
         if self.player is not None:
             pos = self.player.position()
@@ -1233,6 +1426,8 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         if self.job is not None:
             self.cancel_scan()
+        if self._stage2_job is not None:
+            self.cancel_stage2()
         if self._loader is not None and self._loader.isRunning():
             if not self._loader.wait(30000):
                 log.warning("close postponed: the loader is still hashing %s", self._loader.path)

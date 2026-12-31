@@ -15,6 +15,8 @@ import config
 
 _EPS = 1e-12
 _N_FFT = 2048
+_FAST_FFT = 512
+_SPARK_SLOTS = 24
 _BLOCK_SIZE = 512
 
 
@@ -101,9 +103,8 @@ def _hann_window(n_fft: int) -> np.ndarray:
 
 
 @lru_cache(maxsize=16)
-def _spectrum_bins(sr: int, n_fft: int, n_bands: int) -> tuple[tuple[int, int], ...]:
+def _spectrum_bins(sr: int, n_fft: int, n_bands: int, lo_hz: float = 60.0) -> tuple[tuple[int, int], ...]:
     nyquist_bins = n_fft // 2 + 1
-    lo_hz = 40.0
     hi_hz = min(12000.0, max(lo_hz + 1.0, sr * 0.45))
     edges_hz = np.geomspace(lo_hz, hi_hz, n_bands + 1)
     bin_hz = sr / float(n_fft)
@@ -149,7 +150,7 @@ def _extract_centered_window(mono: np.ndarray, playhead: int, n_fft: int) -> np.
 
 
 class StemDynamicsTracker:
-    """Shared 2048-pt Hann FFT tracker for spectrum bands, piano keys, and hit ripples."""
+    """Dual-rate FFT tracker: 60 FPS fast 512-pt bands/sparks + 2048-pt piano keys & flux."""
 
     def __init__(self, phase_offset_s: float = 0.0):
         self.n_bands = int(config.SPECTRUM_BANDS)
@@ -158,6 +159,8 @@ class StemDynamicsTracker:
         self.bands = np.zeros(self.n_bands, dtype=np.float32)
         self.band_peaks = np.zeros(self.n_bands, dtype=np.float32)
         self.key_levels = np.zeros(self.n_keys, dtype=np.float32)
+        self.spark_energy = 0.0
+        self.spark_profile = np.zeros(_SPARK_SLOTS, dtype=np.float32)
         self.hit_level = 0.0
         self.hit_rgb: tuple[int, int, int] = config.LINE_COLOR
         self.ripples: list[HitRipple] = []
@@ -169,11 +172,17 @@ class StemDynamicsTracker:
         self._prev_spec: np.ndarray | None = None
         self._flux_avg = 0.0
         self._rms_avg = 0.0
+        self._hp_avg = 0.0
+        self._spec_ref = -26.0
+        self._raw_bands = np.zeros(self.n_bands, dtype=np.float32)
+        self._smooth_bands = np.zeros(self.n_bands, dtype=np.float32)
 
     def reset(self) -> None:
         self.bands.fill(0.0)
         self.band_peaks.fill(0.0)
         self.key_levels.fill(0.0)
+        self.spark_energy = 0.0
+        self.spark_profile.fill(0.0)
         self.hit_level = 0.0
         self.hit_rgb = config.LINE_COLOR
         self.ripples.clear()
@@ -183,6 +192,138 @@ class StemDynamicsTracker:
         self._prev_spec = None
         self._flux_avg = 0.0
         self._rms_avg = 0.0
+        self._hp_avg = 0.0
+        self._spec_ref = -26.0
+        self._raw_bands.fill(0.0)
+        self._smooth_bands.fill(0.0)
+
+    def _update_fast_frame(
+        self,
+        mono: np.ndarray,
+        playhead: int,
+        sr: int,
+        dt_val: float,
+        *,
+        rel: float,
+        decay: float,
+        rgb: tuple[int, int, int],
+        ripple_cap: int,
+    ) -> None:
+        """Per-frame 60 FPS fast 512-pt FFT spectrum + 8ms sample-level spark transient detector."""
+        spark_decay = math.exp(-dt_val / max(0.08, min(0.28, decay * 0.7)))
+        self.spark_energy *= spark_decay
+        self.spark_profile *= spark_decay
+
+        if mono.size == 0 or sr <= 0:
+            self.bands *= 0.72
+            self._hp_avg *= 0.85
+            return
+
+        # 1) Fast 512-pt Hann FFT for responsive 60 FPS Spectral Flow & spark profile
+        win_fast = _extract_centered_window(mono, playhead, _FAST_FFT)
+        fast_rms = float(np.sqrt(np.mean(win_fast * win_fast)))
+        if fast_rms < config.GAIN_FLOOR:
+            rel_dec = math.exp(-dt_val / 0.058)
+            self.bands *= rel_dec
+            self._hp_avg *= 0.85
+            return
+
+        fast_spec = np.abs(np.fft.rfft(win_fast * _hann_window(_FAST_FFT))) / (_FAST_FFT * 0.25)
+        band_bins = _spectrum_bins(int(sr), _FAST_FFT, self.n_bands, 60.0)
+        raw = self._raw_bands
+        max_bmax = 0.0
+        for i, (b0, b1) in enumerate(band_bins):
+            bmax = float(np.max(fast_spec[b0:b1]))
+            if bmax > max_bmax:
+                max_bmax = bmax
+            raw[i] = bmax
+
+        # Smoothed per-stem peak-following dB reference (fast attack, 1.5s release, -26 dB floor)
+        frame_peak_db = 20.0 * math.log10(max_bmax + 1e-6)
+        if frame_peak_db > self._spec_ref:
+            ref_attack = 1.0 - math.exp(-dt_val / 0.03)
+            self._spec_ref += (frame_peak_db - self._spec_ref) * ref_attack
+        else:
+            ref_release = math.exp(-dt_val / 1.5)
+            self._spec_ref = max(-26.0, frame_peak_db, self._spec_ref * ref_release + (-26.0) * (1.0 - ref_release))
+        self._spec_ref = max(-26.0, self._spec_ref)
+
+        boost_db = max(0.0, (-6.0 - self._spec_ref) * 0.65)
+        rel_scale = min(1.15, 0.25 + rel * 0.85)
+        smooth = self._smooth_bands
+        for i in range(self.n_bands):
+            db = 20.0 * math.log10(float(raw[i]) + 1e-6)
+            norm_db = (db + boost_db + 54.0) / 48.0
+            if norm_db <= 0.0:
+                smooth[i] = 0.0
+            elif norm_db >= 1.0:
+                smooth[i] = min(1.0, rel_scale)
+            else:
+                smooth[i] = min(1.0, norm_db * rel_scale)
+
+        # Light 3-tap spatial smoothing [0.18, 0.64, 0.18]
+        attack_alpha = 1.0 - math.pow(1.0 - 0.55, max(0.1, dt_val / 0.016))
+        release_alpha = 1.0 - math.pow(1.0 - 0.24, max(0.1, dt_val / 0.016))
+        n = self.n_bands
+        for i in range(n):
+            left_v = float(smooth[i - 1]) if i > 0 else float(smooth[i])
+            mid_v = float(smooth[i])
+            right_v = float(smooth[i + 1]) if i + 1 < n else float(smooth[i])
+            target = 0.18 * left_v + 0.64 * mid_v + 0.18 * right_v
+            cur = float(self.bands[i])
+            if target > cur:
+                self.bands[i] = cur + (target - cur) * attack_alpha
+            else:
+                self.bands[i] = cur + (target - cur) * release_alpha
+        np.maximum(self.bands, self.band_peaks, out=self.band_peaks)
+
+        # 2) Fast 8ms sample-level percussion transient detector (high-pass diff RMS)
+        n_win = max(64, int(round(sr * 0.008)))
+        win8 = _extract_centered_window(mono, playhead, n_win)
+        if win8.size >= 4:
+            hp_diff = np.diff(win8)
+            hp_rms = float(np.sqrt(np.mean(hp_diff * hp_diff)))
+        else:
+            hp_rms = 0.0
+
+        prev_hp_avg = self._hp_avg
+        hp_alpha = 1.0 - math.exp(-dt_val / 0.060)
+        self._hp_avg = prev_hp_avg + (hp_rms - prev_hp_avg) * hp_alpha
+
+        if rel >= 0.12 and hp_rms > max(0.004, prev_hp_avg * 1.35):
+            ratio = hp_rms / max(0.004, prev_hp_avg)
+            raw_strength = min(1.0, max(0.45, 0.35 + (ratio - 1.35) * 0.45))
+            strength = min(1.0, max(0.45, raw_strength) * min(1.15, 0.45 + rel * 0.70))
+            if strength >= self.spark_energy:
+                self.spark_energy = strength
+            if strength >= self.hit_level:
+                self.hit_level = strength
+            self.hit_rgb = rgb
+
+            # Update 24-slot spark profile from mid/high 512-pt spectrum scaled into 0.3..1.0
+            spark_bins = _spectrum_bins(int(sr), _FAST_FFT, _SPARK_SLOTS, 250.0)
+            smax = 0.0
+            tmp = np.empty(_SPARK_SLOTS, dtype=np.float32)
+            for s_idx, (b0, b1) in enumerate(spark_bins):
+                v = float(np.max(fast_spec[b0:b1]))
+                tmp[s_idx] = v
+                if v > smax:
+                    smax = v
+            if smax > 1e-6:
+                for s_idx in range(_SPARK_SLOTS):
+                    val = (float(tmp[s_idx]) / smax) ** 0.55
+                    scaled = (0.30 + 0.70 * val) * min(1.0, 0.55 + strength * 0.55)
+                    if scaled > self.spark_profile[s_idx]:
+                        self.spark_profile[s_idx] = scaled
+            else:
+                self.spark_profile.fill(max(0.3, strength))
+
+            if self._since_hit >= 0.055:
+                self._since_hit = 0.0
+                if ripple_cap > 0:
+                    self.ripples.append(HitRipple(age=0.0, strength=strength, rgb=rgb))
+                    if len(self.ripples) > ripple_cap:
+                        self.ripples = self.ripples[-ripple_cap:]
 
     def update(
         self,
@@ -203,6 +344,8 @@ class StemDynamicsTracker:
             if update_interval_s is None
             else max(0.0, float(update_interval_s))
         )
+        # Keep 2048-pt FFT at >= ~22 Hz even in Low quality so Piano Keys stay responsive
+        interval = min(interval, 0.045)
         ripple_cap = config.MAX_HIT_RIPPLES if max_ripples is None else max(0, int(max_ripples))
         decay = max(0.08, float(decay_s))
         decay_factor = math.exp(-dt_val / decay)
@@ -222,21 +365,35 @@ class StemDynamicsTracker:
                     kept.append(r)
             self.ripples = kept
 
+        rel = max(0.0, float(rel_loudness))
+        rgb = (int(active_rgb[0]), int(active_rgb[1]), int(active_rgb[2]))
         self._since_hit += dt_val
+
+        # Fast 60 FPS path (runs EVERY frame, never throttled to 0.11s)
+        self._update_fast_frame(
+            mono,
+            playhead,
+            sr,
+            dt_val,
+            rel=rel,
+            decay=decay,
+            rgb=rgb,
+            ripple_cap=ripple_cap,
+        )
+
+        # Throttled 2048-pt FFT path strictly for piano keys & pitched spectral flux
         self._elapsed += dt_val
         if self._elapsed < interval:
             return
         self._elapsed = 0.0
 
         if mono.size == 0 or sr <= 0:
-            self.bands *= 0.65
             self._prev_spec = None
             return
 
         win = _extract_centered_window(mono, playhead, _N_FFT)
         rms = float(np.sqrt(np.mean(win * win)))
         if rms < config.GAIN_FLOOR:
-            self.bands *= 0.65
             self._prev_spec = None
             self.last_flux = 0.0
             self._rms_avg *= 0.85
@@ -255,12 +412,10 @@ class StemDynamicsTracker:
         self.last_flux = flux
 
         flux_threshold = max(1.8, self._flux_avg * 1.45)
-        rms_threshold = max(0.015, self._rms_avg * 1.65)
         self._flux_avg = 0.82 * self._flux_avg + 0.18 * flux
         prev_rms_avg = self._rms_avg
         self._rms_avg = 0.82 * self._rms_avg + 0.18 * rms
 
-        rel = max(0.0, float(rel_loudness))
         is_onset = (
             rel >= 0.14
             and (flux > flux_threshold or rms > max(0.015, prev_rms_avg * 1.65))
@@ -272,7 +427,6 @@ class StemDynamicsTracker:
                 1.0,
                 max(0.28, flux_term) * min(1.15, 0.35 + rel * 0.85),
             )
-            rgb = (int(active_rgb[0]), int(active_rgb[1]), int(active_rgb[2]))
             if strength >= self.hit_level:
                 self.hit_level = strength
             self.hit_rgb = rgb
@@ -282,20 +436,7 @@ class StemDynamicsTracker:
                 if len(self.ripples) > ripple_cap:
                     self.ripples = self.ripples[-ripple_cap:]
 
-        # 32 log-spaced spectrum bands (fast attack / smooth release)
-        rel_scale = min(1.15, 0.35 + rel * 0.80)
-        band_bins = _spectrum_bins(int(sr), _N_FFT, self.n_bands)
-        for i, (b0, b1) in enumerate(band_bins):
-            bmax = float(np.max(spec[b0:b1]))
-            val = min(1.0, (math.log1p(bmax * 18.0) / 3.2) * rel_scale)
-            cur = float(self.bands[i])
-            if val > cur:
-                self.bands[i] = cur + (val - cur) * 0.68
-            else:
-                self.bands[i] = cur * 0.72 + val * 0.28
-        np.maximum(self.bands, self.band_peaks, out=self.band_peaks)
-
-        # 36 semitone piano pitch keys (C3..B5) with local contrast
+        # 48 semitone piano pitch keys (C3..B6) with local contrast
         key_bins = _piano_key_bins(int(sr), _N_FFT, self.midi_min, self.n_keys)
         raw_keys = np.empty(self.n_keys, dtype=np.float32)
         for k, (b0, b1) in enumerate(key_bins):
@@ -308,7 +449,6 @@ class StemDynamicsTracker:
             hi = min(self.n_keys, k + 4)
             local_med = float(np.median(raw_keys[lo:hi]))
             contrast = max(0.0, float(raw_keys[k]) - local_med * 1.15)
-            # Small floor boost for strong isolated pure tones
             energy = max(contrast, float(raw_keys[k]) * 0.45 if raw_keys[k] > local_med * 1.4 else 0.0)
             if energy > 0.008:
                 val = min(1.0, (math.log1p(energy * 26.0) / 3.0) * key_scale)

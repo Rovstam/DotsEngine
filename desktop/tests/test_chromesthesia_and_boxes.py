@@ -466,6 +466,50 @@ class TestVisualDynamicsAndPresets(unittest.TestCase):
         self.assertLess(tracker.hit_level, peak_hit * 0.45)
         self.assertLess(float(tracker.key_levels[a4_idx]), peak_key * 0.45)
 
+    def test_fast_60fps_bands_and_spark_energy_not_throttled(self):
+        sr = 44100
+        dt = 1.0 / 60.0
+        # Build a signal with a sharp high-frequency snare/hi-hat burst after brief silence
+        silence = np.zeros(sr // 4, dtype=np.float32)
+        t = np.arange(sr // 4, dtype=np.float32) / float(sr)
+        burst = (0.55 * np.sin(2.0 * np.pi * 440.0 * t) + 0.45 * np.sin(2.0 * np.pi * 4500.0 * t)).astype(np.float32)
+        audio = np.concatenate([silence, burst])
+
+        tracker = visual_dynamics.StemDynamicsTracker(phase_offset_s=0.0)
+        # Even with Low quality update_interval_s=0.11, fast 512-pt FFT & spark detector must run every 16ms frame!
+        tracker.update(
+            audio,
+            sr // 8,
+            sr,
+            dt=dt,
+            rel_loudness=0.0,
+            decay_s=0.35,
+            active_rgb=(255, 120, 90),
+            update_interval_s=0.11,
+        )
+        self.assertEqual(tracker.spark_energy, 0.0)
+        self.assertLess(float(np.max(tracker.bands)), 0.05)
+
+        # Advance 4 frames (~66ms, well below 0.11s) directly into the active burst
+        max_band = 0.0
+        max_spark = 0.0
+        for step in range(4):
+            tracker.update(
+                audio,
+                sr // 4 + 1024 + step * 512,
+                sr,
+                dt=dt,
+                rel_loudness=0.9,
+                decay_s=0.35,
+                active_rgb=(255, 120, 90),
+                update_interval_s=0.11,
+            )
+            max_band = max(max_band, float(np.max(tracker.bands)))
+            max_spark = max(max_spark, float(tracker.spark_energy))
+
+        self.assertGreater(max_band, 0.45)
+        self.assertGreater(max_spark, 0.35)
+
     def test_preset_for_stem_distinct_instruments(self):
         self.assertEqual(box_options.preset_for_stem("drums_low").render_mode, "glow")
         self.assertEqual(box_options.preset_for_stem("drums_high").render_mode, "sparks")
