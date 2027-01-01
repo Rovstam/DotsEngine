@@ -266,6 +266,84 @@ class TestDynamicStems(unittest.TestCase):
             dynamic.build_dynamic_stems(song, cancel_check=cancel_after_two)
         self.assertEqual(checks["count"], 3)
 
+    def test_loudest_rms_edge_cases(self):
+        sr = 1000
+        # Empty audio -> 0.0
+        self.assertEqual(dynamic._loudest_rms(np.zeros((0, 2), dtype=np.float32), sr), 0.0)
+
+        # Shorter than 1 second
+        short = np.full((sr // 2, 2), 0.25, dtype=np.float32)
+        self.assertAlmostEqual(dynamic._loudest_rms(short, sr), 0.25, places=6)
+
+        # Exact multiple of sr (loudest in middle window)
+        exact = np.full((3 * sr, 2), 0.05, dtype=np.float32)
+        exact[sr : 2 * sr] = 0.4
+        self.assertAlmostEqual(dynamic._loudest_rms(exact, sr), 0.4, places=6)
+
+        # Trailing partial window contains the loudest segment
+        trailing = np.full((2 * sr + 250, 2), 0.02, dtype=np.float32)
+        trailing[2 * sr :] = 0.5
+        self.assertAlmostEqual(dynamic._loudest_rms(trailing, sr), 0.5, places=6)
+
+    def test_long_track_keeps_brief_solo_and_prunes_silent_stem(self):
+        sr = 1000
+        duration_s = 180
+        n = sr * duration_s
+        t = np.arange(n, dtype=np.float32) / sr
+
+        drums = _make_stereo(0.4 * np.sin(2.0 * np.pi * 60.0 * t))
+        bass = _make_stereo(0.3 * np.sin(2.0 * np.pi * 90.0 * t))
+
+        # Guitar is silent everywhere except a 1-second solo at half the level of other stems
+        guitar = np.zeros((n, 2), dtype=np.float32)
+        solo_t = np.arange(sr, dtype=np.float32) / sr
+        solo_wave = 0.2 * np.sin(2.0 * np.pi * 220.0 * solo_t)
+        guitar[90 * sr : 91 * sr] = _make_stereo(solo_wave)
+
+        # Vocals are genuinely silent everywhere (well below DYNAMIC_MIN_RMS)
+        vocals = np.full((n, 2), 0.0005, dtype=np.float32)
+
+        song = _make_song(
+            {
+                "drums": drums,
+                "bass": bass,
+                "guitar": guitar,
+                "vocals": vocals,
+            },
+            sr=sr,
+            model="htdemucs_6s",
+        )
+
+        # Confirm the test actually exercises the pruning bug scenario
+        mix = drums + bass + guitar + vocals
+        prune_thresh = max(
+            float(config.DYNAMIC_MIN_RMS),
+            dynamic._rms(mix) * float(config.DYNAMIC_REL_RATIO),
+        )
+        self.assertLess(dynamic._rms(guitar), prune_thresh)
+        self.assertGreaterEqual(dynamic._loudest_rms(guitar, sr), prune_thresh)
+        self.assertLess(dynamic._loudest_rms(vocals, sr), prune_thresh)
+
+        res = dynamic.build_dynamic_stems(song)
+
+        self.assertNotIn("guitar", res.pruned)
+        self.assertTrue(
+            any(s == "guitar" or s.startswith("guitar_") for s in res.song.stems),
+            f"Expected guitar (or split) in {res.song.stems}",
+        )
+        self.assertIn("vocals", res.pruned)
+        self.assertNotIn("vocals", res.song.stems)
+
+        kept_sum = np.zeros_like(song.stereo[0], dtype=np.float32)
+        for name, arr in zip(song.stems, song.stereo):
+            if name not in res.pruned:
+                kept_sum += arr
+
+        dyn_sum = np.zeros_like(res.song.stereo[0], dtype=np.float32)
+        for arr in res.song.stereo:
+            dyn_sum += arr
+        self.assertLess(float(np.max(np.abs(dyn_sum - kept_sum))), 1e-4)
+
 
 if __name__ == "__main__":
     unittest.main()

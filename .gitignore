@@ -5,6 +5,7 @@
 *.lnk
 tags.json
 __pycache__/
+useful-papers/
 *.pyc
 .pytest_cache/
 desktop/.venv/

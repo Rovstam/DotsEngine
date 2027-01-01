@@ -142,7 +142,7 @@ DYNAMIC_STFT_NFFT = 2048
 DYNAMIC_STFT_HOP = 512
 DYNAMIC_HPSS_KERNEL = 17
 DYNAMIC_CACHE_DIRNAME = "dynamic"
-DYNAMIC_CACHE_VERSION = 1
+DYNAMIC_CACHE_VERSION = 2
 
 # Stage-2 Banquet query-by-example instrument extraction (optional complementary tool)
 INSTRUMENTS_DIR = DATA_ROOT / "instruments"

@@ -73,6 +73,11 @@ def _rms(audio: np.ndarray) -> float:
     return float(np.sqrt(np.mean(np.square(audio, dtype=np.float64))))
 
 
+def _loudest_rms(audio: np.ndarray, sr: int) -> float:
+    n = max(1, int(sr))
+    return max((_rms(audio[i : i + n]) for i in range(0, len(audio), n)), default=0.0)
+
+
 def _hann_periodic(n_fft: int) -> np.ndarray:
     return np.hanning(n_fft + 1)[:-1].astype(np.float32)
 
@@ -412,7 +417,7 @@ def build_dynamic_stems(
     kept: list[tuple[str, np.ndarray]] = []
     pruned: list[str] = []
     for name, arr in zip(song.stems, song.stereo):
-        if _rms(arr) >= prune_thresh:
+        if _loudest_rms(arr, song.sr) >= prune_thresh:
             kept.append((name, arr))
         else:
             pruned.append(name)
