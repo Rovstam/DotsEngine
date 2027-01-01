@@ -116,6 +116,32 @@ class BanquetSpansTests(unittest.TestCase):
         residual = mix - target_masked
         self.assertTrue(np.allclose(target_masked + residual, mix, atol=1e-6))
 
+    def test_resample_stereo_noop_empty_and_roundtrip(self):
+        sr = 48000
+        t = np.arange(int(0.5 * sr), dtype=np.float32) / float(sr)
+        wave = (0.4 * np.sin(2.0 * np.pi * 1000.0 * t)).astype(np.float32)
+        stereo = np.stack([wave, -wave], axis=1)
+
+        same = banquet_run._resample_stereo(stereo, 48000, 48000)
+        self.assertEqual(same.shape, stereo.shape)
+        self.assertEqual(same.dtype, np.float32)
+        np.testing.assert_array_equal(same, stereo)
+
+        empty = np.zeros((0, 2), dtype=np.float32)
+        empty_out = banquet_run._resample_stereo(empty, 48000, 44100)
+        self.assertEqual(empty_out.shape, (0, 2))
+        self.assertEqual(empty_out.dtype, np.float32)
+
+        down = banquet_run._resample_stereo(stereo, 48000, 44100)
+        self.assertEqual(down.shape, (int(round(stereo.shape[0] * (44100.0 / 48000.0))), 2))
+        self.assertEqual(down.dtype, np.float32)
+
+        up = banquet_run._resample_stereo(down, 44100, 48000)
+        self.assertEqual(up.shape, stereo.shape)
+        self.assertEqual(up.dtype, np.float32)
+        corr = float(np.corrcoef(stereo[:, 0], up[:, 0])[0, 1])
+        self.assertGreater(corr, 0.99)
+
 
 class TaggerCoreTests(unittest.TestCase):
     def setUp(self):
@@ -419,6 +445,59 @@ class TaggerUiTests(unittest.TestCase):
         self.assertEqual(vals_manual["manual_item"]["instrument_name"], "Flute")
         self.assertEqual(vals_manual["manual_item"]["source_stem"], "other")
         dlg.close()
+
+    def test_detect_instruments_dialog_query_ref_resolution_and_picker(self):
+        sr = 1000
+        stereo = np.zeros((120 * sr, 2), dtype=np.float32)
+        stereo[22 * sr : 28 * sr, :] = 0.7
+        cached = _sample_tag_result()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            inst_dir = Path(tmp) / "instruments"
+            inst_dir.mkdir(parents=True, exist_ok=True)
+            clean_mallet = inst_dir / "mallet_percussion.wav"
+            clean_mallet.write_bytes(b"RIFF")
+            picked_flute = inst_dir / "solo_flute.wav"
+            picked_flute.write_bytes(b"RIFF")
+
+            with (
+                mock.patch.object(config, "INSTRUMENTS_DIR", inst_dir),
+                mock.patch.object(tagger, "check_tagger_ready", return_value=(True, "Ready")),
+                mock.patch.object(stage2, "check_banquet_ready", return_value=(True, "Ready")),
+            ):
+                dlg = tagger_ui.DetectInstrumentsDialog(
+                    sha="f" * 64,
+                    model_name="htdemucs_6s",
+                    source_stem="other",
+                    source_label="Other",
+                    source_stereo=stereo,
+                    sr=sr,
+                    all_stems=("drums", "bass", "other", "vocals"),
+                    cached_result=cached,
+                    auto_start=False,
+                )
+                self.assertEqual(dlg._rows[0]["query_path"], str(clean_mallet))
+                self.assertIn("Clean ref", dlg._rows[0]["query_label"].text())
+                self.assertEqual(dlg._rows[1]["query_path"], "")
+                self.assertIn("Mixed stem clip", dlg._rows[1]["query_label"].text())
+
+                dlg._rows[1]["check"].setChecked(True)
+                vals_before = dlg.values()
+                self.assertEqual(vals_before["selected"][0]["query_path"], str(clean_mallet))
+                self.assertEqual(vals_before["selected"][1]["query_path"], "")
+
+                with mock.patch.object(
+                    tagger_ui.QFileDialog,
+                    "getOpenFileName",
+                    return_value=(str(picked_flute), "Audio files"),
+                ):
+                    dlg._rows[1]["ref_btn"].click()
+
+                self.assertEqual(dlg._rows[1]["query_path"], str(picked_flute))
+                self.assertIn("Clean ref (solo_flute.wav)", dlg._rows[1]["query_label"].text())
+                vals_after = dlg.values()
+                self.assertEqual(vals_after["selected"][1]["query_path"], str(picked_flute))
+                dlg.close()
 
     def test_extract_instrument_dialog_prefill_kwargs(self):
         with mock.patch.object(stage2, "check_banquet_ready", return_value=(True, "Ready")):

@@ -37,6 +37,45 @@ def _to_stereo(arr: np.ndarray) -> np.ndarray:
     return data
 
 
+def _resample_stereo(arr: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
+    """Band-limited stereo resampling with scipy -> torchaudio -> linear fallback."""
+    if src_sr == dst_sr or arr.shape[0] == 0:
+        return np.ascontiguousarray(arr, dtype=np.float32)
+
+    n_out = max(1, int(round(arr.shape[0] * (float(dst_sr) / float(src_sr)))))
+    g = math.gcd(int(src_sr), int(dst_sr))
+    up = int(dst_sr) // g
+    down = int(src_sr) // g
+
+    out: np.ndarray | None = None
+    if max(up, down) <= 2000:
+        try:
+            from scipy.signal import resample_poly
+
+            out = resample_poly(arr.astype(np.float32, copy=False), up, down, axis=0)
+        except ImportError:
+            out = None
+
+    if out is None:
+        try:
+            import torch
+            import torchaudio
+
+            t = torch.from_numpy(np.ascontiguousarray(arr.T, dtype=np.float32))
+            t_out = torchaudio.functional.resample(t, int(src_sr), int(dst_sr))
+            out = t_out.numpy().T
+        except ImportError:
+            out = _linear_resample_stereo(arr, src_sr, dst_sr)
+
+    out = np.asarray(out, dtype=np.float32)
+    if out.shape[0] > n_out:
+        out = out[:n_out]
+    elif out.shape[0] < n_out:
+        pad = np.zeros((n_out - out.shape[0], out.shape[1]), dtype=np.float32)
+        out = np.concatenate([out, pad], axis=0)
+    return np.ascontiguousarray(out, dtype=np.float32)
+
+
 def _linear_resample_stereo(arr: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
     if src_sr == dst_sr or arr.shape[0] == 0:
         return arr
@@ -239,8 +278,8 @@ def _run_banquet_inference(
     model.eval()
 
     target_sr = int(kwargs.get("fs", 44100))
-    mix_arr = _linear_resample_stereo(input_stereo, input_sr, target_sr)
-    qry_arr = _linear_resample_stereo(query_stereo, query_sr, target_sr)
+    mix_arr = _resample_stereo(input_stereo, input_sr, target_sr)
+    qry_arr = _resample_stereo(query_stereo, query_sr, target_sr)
 
     # Match query-bandit/train.py:inference_byoq (fixed 10s query)
     query_len = int(round(10.0 * target_sr))
@@ -383,7 +422,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     _emit("Aligning and writing stems", 0.85)
-    target_aligned = _linear_resample_stereo(target_est, est_sr, inp_sr)
+    target_aligned = _resample_stereo(target_est, est_sr, inp_sr)
     frames = inp_stereo.shape[0]
     if target_aligned.shape[0] >= frames:
         target_aligned = target_aligned[:frames]

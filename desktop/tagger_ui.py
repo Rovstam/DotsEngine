@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QDoubleSpinBox,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -301,8 +302,9 @@ class DetectInstrumentsDialog(QDialog):
         root.addWidget(self.gate_spans_check)
 
         note = QLabel(
-            "Each selected instrument is extracted via Banquet using its cleanest detected clip, "
-            "decoupled additively so the sum stays intact, and cached for future reloads."
+            "Uses a matching clean reference clip from your Instruments library when available; "
+            "otherwise falls back to the strongest detected clip from this stem (which may contain "
+            "other instruments). Extracted stems are decoupled additively and cached."
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: #999; font-size: 11px;")
@@ -482,9 +484,12 @@ class DetectInstrumentsDialog(QDialog):
         text_col = QVBoxLayout()
         text_col.setSpacing(2)
 
+        display_name = tagger.display_instrument_name(item.instrument)
+        clean_ref = stage2.find_reference_clip(display_name, item.instrument)
+
         name_line = QHBoxLayout()
         name_line.setSpacing(6)
-        name_edit = QLineEdit(tagger.display_instrument_name(item.instrument))
+        name_edit = QLineEdit(display_name)
         name_line.addWidget(name_edit, 1)
         if is_sparse:
             sparse_lbl = QLabel("[Sparse]")
@@ -499,6 +504,15 @@ class DetectInstrumentsDialog(QDialog):
         )
         metrics_lbl.setStyleSheet("color: #8f9bb0; font-size: 10px;" if is_sparse else "color: #9fb0c7; font-size: 10px;")
         text_col.addWidget(metrics_lbl)
+
+        query_lbl = QLabel()
+        if clean_ref is not None:
+            query_lbl.setText(f"Query: Clean ref ({clean_ref.name})")
+            query_lbl.setStyleSheet("color: #8ad6a6; font-size: 10px;")
+        else:
+            query_lbl.setText(f"Query: Mixed stem clip ({_fmt_sec(clip_start_s)}-{_fmt_sec(clip_end_s)})")
+            query_lbl.setStyleSheet("color: #c7a77a; font-size: 10px;")
+        text_col.addWidget(query_lbl)
         row_layout.addLayout(text_col, 1)
 
         listen_btn = QPushButton("Listen")
@@ -509,6 +523,13 @@ class DetectInstrumentsDialog(QDialog):
         )
         row_layout.addWidget(listen_btn)
 
+        ref_btn = QPushButton("Ref...")
+        ref_btn.setFixedWidth(56)
+        ref_btn.setToolTip(
+            "Pick a clean solo reference audio file for Banquet (recommended over mixed stem clip)"
+        )
+        row_layout.addWidget(ref_btn)
+
         banquet_btn = QPushButton("Banquet...")
         banquet_btn.setFixedWidth(84)
         row_entry = {
@@ -516,10 +537,16 @@ class DetectInstrumentsDialog(QDialog):
             "check": chk,
             "name_edit": name_edit,
             "listen_btn": listen_btn,
+            "ref_btn": ref_btn,
+            "query_label": query_lbl,
+            "query_path": str(clean_ref) if clean_ref is not None else "",
             "banquet_btn": banquet_btn,
             "clip_start_s": float(clip_start_s),
             "clip_end_s": float(clip_end_s),
         }
+        ref_btn.clicked.connect(
+            lambda _checked=False, entry=row_entry: self._on_pick_ref_clicked(entry)
+        )
         banquet_btn.clicked.connect(
             lambda _checked=False, entry=row_entry: self._on_manual_banquet_clicked(entry)
         )
@@ -527,6 +554,20 @@ class DetectInstrumentsDialog(QDialog):
 
         self._rows_layout.addWidget(row_widget)
         self._rows.append(row_entry)
+
+    def _on_pick_ref_clicked(self, entry: dict) -> None:
+        start_dir = str(config.INSTRUMENTS_DIR)
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Clean Reference Clip",
+            start_dir,
+            config.AUDIO_FILTER,
+        )
+        if not path:
+            return
+        entry["query_path"] = str(path)
+        entry["query_label"].setText(f"Query: Clean ref ({Path(path).name})")
+        entry["query_label"].setStyleSheet("color: #8ad6a6; font-size: 10px;")
 
     def _on_listen_clicked(self, clip_start_s: float) -> None:
         if self._on_listen is not None:
@@ -573,6 +614,7 @@ class DetectInstrumentsDialog(QDialog):
                     "best_window": item.best_window,
                     "clip_start_s": float(row["clip_start_s"]),
                     "clip_end_s": float(row["clip_end_s"]),
+                    "query_path": str(row.get("query_path") or ""),
                 }
             )
         use_crossbox = bool(self.crossbox_check.isChecked() and len(self._default_donors) > 1)

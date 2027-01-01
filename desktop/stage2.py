@@ -68,14 +68,13 @@ def list_reference_clips() -> list[Path]:
     return sorted(clips, key=lambda p: p.name.lower())
 
 
-def save_reference_clip(
+def _slice_query_clip(
     stereo: np.ndarray,
     sr: int,
     start_s: float,
     end_s: float,
-    name: str,
-) -> Path:
-    """Save [start_s, end_s] from stereo audio into config.INSTRUMENTS_DIR as 24-bit WAV."""
+) -> tuple[np.ndarray, int]:
+    """Validate and slice [start_s, end_s] from stereo audio as contiguous float32."""
     arr = np.asarray(stereo, dtype=np.float32)
     if arr.ndim == 1:
         arr = np.stack([arr, arr], axis=1)
@@ -103,10 +102,56 @@ def save_reference_clip(
         raise ValueError("Reference clip range is empty.")
 
     clip = np.ascontiguousarray(np.clip(arr[i0:i1], -1.0, 1.0), dtype=np.float32)
+    return clip, rate
+
+
+def find_reference_clip(instrument_name: str, raw_name: str = "") -> Path | None:
+    """Find a clean reference clip in config.INSTRUMENTS_DIR matching name/raw_name."""
+    candidates = {slugify_instrument(instrument_name)}
+    if raw_name:
+        candidates.add(slugify_instrument(raw_name))
+    for clip in list_reference_clips():
+        stem_slug = slugify_instrument(clip.stem)
+        if stem_slug.endswith("_query"):
+            continue
+        if stem_slug in candidates:
+            return clip
+    return None
+
+
+def save_reference_clip(
+    stereo: np.ndarray,
+    sr: int,
+    start_s: float,
+    end_s: float,
+    name: str,
+) -> Path:
+    """Save [start_s, end_s] from stereo audio into config.INSTRUMENTS_DIR as 24-bit WAV."""
+    clip, rate = _slice_query_clip(stereo, sr, start_s, end_s)
     slug = slugify_instrument(name)
     out_dir = Path(config.INSTRUMENTS_DIR)
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"{slug}.wav"
+    sf.write(str(out_path), clip, rate, format="WAV", subtype="PCM_24")
+    return out_path
+
+
+def save_temp_query_clip(
+    sha: str,
+    model: str | None,
+    stereo: np.ndarray,
+    sr: int,
+    start_s: float,
+    end_s: float,
+    name: str,
+) -> Path:
+    """Save an auto-sliced temporary query clip under the song's Stage-2 cache."""
+    clip, rate = _slice_query_clip(stereo, sr, start_s, end_s)
+    slug = slugify_instrument(name)
+    digest = hashlib.sha256(clip.tobytes()).hexdigest()[:10]
+    out_dir = stage2_root(sha, model) / "_queries"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"{slug}-{digest}.wav"
     sf.write(str(out_path), clip, rate, format="WAV", subtype="PCM_24")
     return out_path
 
@@ -272,7 +317,7 @@ def list_stage2_extractions(sha: str, model: str | None = None) -> list[dict[str
         if not entry.is_dir():
             continue
         name = entry.name
-        if name.startswith(config.TEMP_PREFIX) or ".incomplete-" in name:
+        if name == "_queries" or name.startswith(config.TEMP_PREFIX) or ".incomplete-" in name:
             continue
         if not is_stage2_complete(sha, name, model):
             continue

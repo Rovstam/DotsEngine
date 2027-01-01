@@ -78,6 +78,57 @@ class TestStage2Core(unittest.TestCase):
         with self.assertRaises(ValueError):
             stage2.save_reference_clip(stereo, sr, 0.5, 0.6, "Too Short")
 
+    def test_find_reference_clip_and_ignore_dirty_queries(self):
+        sr = 8000
+        stereo = _stereo_sine(440.0, sr=sr, seconds=1.0, amp=0.3)
+
+        # Absent initially
+        self.assertIsNone(stage2.find_reference_clip("Mallet Percussion", "mallet_percussion"))
+
+        # Dirty auto-generated *_query.wav must be ignored
+        dirty = stage2.save_reference_clip(stereo, sr, 0.0, 0.5, "Flute query")
+        self.assertEqual(dirty.name, "flute_query.wav")
+        self.assertIsNone(stage2.find_reference_clip("Flute", "flute"))
+
+        # Match by display name
+        clean_display = stage2.save_reference_clip(stereo, sr, 0.0, 0.5, "Mallet Percussion")
+        self.assertEqual(
+            stage2.find_reference_clip("Mallet Percussion", "mallet_percussion"),
+            clean_display,
+        )
+
+        # Match by raw OpenMIC slug when display name differs
+        clean_raw = stage2.save_reference_clip(stereo, sr, 0.0, 0.5, "synth_brass")
+        self.assertEqual(
+            stage2.find_reference_clip("Brass Lead", "synth_brass"),
+            clean_raw,
+        )
+
+        # Still ignores dirty clip when clean clip is absent for another name
+        dirty2 = stage2.save_reference_clip(stereo, sr, 0.0, 0.5, "Piano query")
+        self.assertEqual(dirty2.name, "piano_query.wav")
+        self.assertIsNone(stage2.find_reference_clip("Piano", "piano"))
+
+    def test_save_temp_query_clip_avoids_instruments_dir_and_listing(self):
+        sha = "e" * 64
+        model = "htdemucs_6s"
+        sr = 8000
+        stereo = _stereo_sine(523.25, sr=sr, seconds=1.5, amp=0.25)
+
+        q_path = stage2.save_temp_query_clip(sha, model, stereo, sr, 0.25, 1.0, "Lead Synth query")
+        self.assertTrue(q_path.is_file())
+        self.assertEqual(q_path.parent, stage2.stage2_root(sha, model) / "_queries")
+        self.assertTrue(q_path.name.startswith("lead_synth_query-"))
+        self.assertEqual(q_path.suffix, ".wav")
+        self.assertEqual(stage2.list_reference_clips(), [])
+
+        data, rate = sf.read(str(q_path), dtype="float32", always_2d=True)
+        self.assertEqual(rate, sr)
+        self.assertEqual(data.shape[0], int(round(0.75 * sr)))
+
+        # _queries folder must be skipped by list_stage2_extractions
+        self.assertEqual(stage2.list_stage2_extractions(sha, model), [])
+
     def test_publish_quarantine_list_load_and_additivity(self):
         sha = "a" * 64
         model = "htdemucs_6s"

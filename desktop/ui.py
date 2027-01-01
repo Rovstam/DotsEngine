@@ -1821,13 +1821,19 @@ class MainWindow(QMainWindow):
         for item in vals["selected"]:
             inst_name = item["instrument_name"]
             try:
-                q_path = stage2.save_reference_clip(
-                    source_stereo,
-                    active_song.sr,
-                    item["clip_start_s"],
-                    item["clip_end_s"],
-                    f"{inst_name} query",
-                )
+                raw_q_path = str(item.get("query_path") or "").strip()
+                if raw_q_path and Path(raw_q_path).is_file():
+                    q_path = Path(raw_q_path)
+                else:
+                    q_path = stage2.save_temp_query_clip(
+                        self._raw_song.sha,
+                        self._raw_song.model,
+                        source_stereo,
+                        active_song.sr,
+                        item["clip_start_s"],
+                        item["clip_end_s"],
+                        f"{inst_name} query",
+                    )
                 q_sha = cache.file_sha256(q_path)
             except Exception as exc:
                 log.exception("could not save Banquet query clip for %s", inst_name)
@@ -1955,7 +1961,9 @@ class MainWindow(QMainWindow):
                 pad = np.zeros((min_frames - clip.shape[0], clip.shape[1]), dtype=np.float32)
                 clip = np.concatenate([clip, pad], axis=0)
             try:
-                q_path = stage2.save_reference_clip(
+                q_path = stage2.save_temp_query_clip(
+                    self._raw_song.sha,
+                    self._raw_song.model,
                     clip,
                     active_song.sr,
                     0.0,
