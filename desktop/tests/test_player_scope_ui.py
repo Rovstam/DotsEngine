@@ -803,9 +803,141 @@ class TestOffscreenUI(unittest.TestCase):
             window._on_dynamic_done(("cancelled", None, True))
             self._app.processEvents()
             self.assertFalse(window.dynamic_check.isChecked())
+            self.assertTrue(window.settings["dynamic_stems"])
+            self.assertTrue(ui.load_settings()["dynamic_stems"])
             self.assertTrue(window.scan_bar.isHidden())
             self.assertFalse(window._busy)
             self.assertIs(window.song, raw_song)
+
+            # Loading a second cached song must still trigger Dynamic Stems and re-check the toolbar box
+            raw_song_2 = cache.Song(
+                sha="d" * 64,
+                path="cached_song_2.wav",
+                title="Cached Raw Song 2",
+                duration=0.01,
+                sr=sr,
+                stereo=stereo,
+                mono=mono,
+                model="htdemucs_6s",
+                stems=stems,
+            )
+            mock_start_dynamic.reset_mock()
+            window._on_loaded(("cached", raw_song_2))
+            self._app.processEvents()
+            self.assertTrue(window.dynamic_check.isChecked())
+            mock_start_dynamic.assert_called_once_with(raw_song_2, preserve_transport=True)
+
+    def test_main_window_preserves_mute_solo_across_dynamic_toggles(self):
+        sr = 16000
+        n = sr
+        t = np.arange(n, dtype=np.float32) / sr
+
+        def _stereo(l, r=None):
+            l_arr = np.asarray(l, dtype=np.float32)
+            r_arr = l_arr if r is None else np.asarray(r, dtype=np.float32)
+            return np.ascontiguousarray(np.stack((l_arr, r_arr), axis=-1), dtype=np.float32)
+
+        stem_map = {
+            "drums": _stereo(0.4 * np.sin(2.0 * np.pi * 70.0 * t) + 0.35 * np.sin(2.0 * np.pi * 3500.0 * t)),
+            "bass": _stereo(0.3 * np.sin(2.0 * np.pi * 110.0 * t)),
+            "other": _stereo(0.25 * np.sin(2.0 * np.pi * 330.0 * t)),
+            "vocals": np.zeros((n, 2), dtype=np.float32),
+            "guitar": _stereo(0.4 * np.sin(2.0 * np.pi * 440.0 * t), 0.4 * np.sin(2.0 * np.pi * 660.0 * t)),
+            "piano": _stereo(0.25 * np.sin(2.0 * np.pi * 523.25 * t)),
+        }
+        stems = tuple(stem_map.keys())
+        stereo_list = [stem_map[s] for s in stems]
+        mono_list = [np.ascontiguousarray(a.mean(axis=1), dtype=np.float32) for a in stereo_list]
+        raw_song = cache.Song(
+            sha="9" * 64,
+            path="mute_solo.wav",
+            title="Mute Solo Song",
+            duration=1.0,
+            sr=sr,
+            stereo=stereo_list,
+            mono=mono_list,
+            model="htdemucs_6s",
+            stems=stems,
+        )
+
+        # Pure helper checks for exact, parent->child, and child->parent mapping
+        m, s = ui._map_stem_states(
+            ("drums", "bass", "other"),
+            (True, True, False),
+            (True, False, False),
+            ("drums_low", "drums_high", "bass", "other_harm_left"),
+        )
+        self.assertEqual(m, [True, True, True, False])
+        self.assertEqual(s, [True, True, False, False])
+
+        # Only one child muted -> parent NOT muted; one child soloed -> parent IS soloed
+        m_partial, s_partial = ui._map_stem_states(
+            ("drums_low", "drums_high", "bass"),
+            (True, False, True),
+            (False, True, False),
+            ("drums", "bass"),
+        )
+        self.assertEqual(m_partial, [False, True])
+        self.assertEqual(s_partial, [True, False])
+
+        # All children muted -> parent IS muted
+        m_all, s_all = ui._map_stem_states(
+            ("drums_low", "drums_high", "bass"),
+            (True, True, False),
+            (False, False, False),
+            ("drums", "bass"),
+        )
+        self.assertEqual(m_all, [True, False])
+        self.assertEqual(s_all, [False, False])
+
+        initial = dict(ui.DEFAULT_SETTINGS)
+        initial["dynamic_stems"] = False
+        ui.save_settings(initial)
+
+        with (
+            mock.patch.object(player.sd, "OutputStream", _FakeOutputStream),
+            mock.patch.object(ui, "default_output_endpoint_id", return_value="spk-1"),
+        ):
+            window = ui.MainWindow()
+            self.addCleanup(window.close)
+            window._set_song(raw_song)
+
+            drums_i = window.song.stems.index("drums")
+            bass_i = window.song.stems.index("bass")
+            window._mute_btns[drums_i].setChecked(True)
+            window._solo_btns[drums_i].setChecked(True)
+            window._mute_btns[bass_i].setChecked(True)
+            self._app.processEvents()
+
+            # Toggle ON -> parent drums state propagates to drums_low & drums_high; bass stays muted
+            window.dynamic_check.setChecked(True)
+            self.assertTrue(window._dynamic_worker.wait(10000))
+            for _ in range(50):
+                self._app.processEvents()
+                if not window._busy:
+                    break
+            d_low = window.song.stems.index("drums_low")
+            d_high = window.song.stems.index("drums_high")
+            b_dyn = window.song.stems.index("bass")
+            self.assertTrue(window._mute[d_low])
+            self.assertTrue(window._mute[d_high])
+            self.assertTrue(window._solo[d_low])
+            self.assertTrue(window._solo[d_high])
+            self.assertTrue(window._mute[b_dyn])
+            self.assertTrue(window._mute_btns[d_low].isChecked())
+            self.assertTrue(window._solo_btns[d_high].isChecked())
+
+            # Unmute only drums_low -> collapsing back to raw should NOT mute drums
+            window._mute_btns[d_low].setChecked(False)
+            window._solo_btns[d_high].setChecked(False)
+            self._app.processEvents()
+            window.dynamic_check.setChecked(False)
+            self._app.processEvents()
+            drums_r = window.song.stems.index("drums")
+            bass_r = window.song.stems.index("bass")
+            self.assertFalse(window._mute[drums_r])
+            self.assertTrue(window._solo[drums_r])
+            self.assertTrue(window._mute[bass_r])
 
     def test_main_window_dynamic_stems_loads_from_disk_cache_without_rescan(self):
         import soundfile as sf

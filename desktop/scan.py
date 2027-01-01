@@ -18,6 +18,9 @@ import config
 
 log = logging.getLogger("dotsengine.scan")
 
+# demucs-onnx always uses a fixed quarter-segment overlap and ignores custom overlap values.
+DEMUCS_FIXED_OVERLAP = 0.25
+
 
 def _ensure_stdio() -> None:
     """Under pythonw.exe on Windows, sys.stdout/sys.stderr can be None; bind them to os.devnull."""
@@ -285,7 +288,6 @@ def _separate_demucs(
     t0 = time.perf_counter()
     src_str = str(src)
     stem_names = config.model_stems(model_used)
-    resolved_overlap = _clamp_overlap(overlap)
     resolved_threads = _clamp_threads(threads)
 
     _emit(out_queue, "stage", "Loading model")
@@ -353,7 +355,7 @@ def _separate_demucs(
         "providers": provider,
         "device": provider,
         "threads": resolved_threads,
-        "overlap": resolved_overlap,
+        "overlap": DEMUCS_FIXED_OVERLAP,
         "max_peak": max_peak,
         "scan_seconds": round(time.perf_counter() - t0, 2),
         "scanned_at": dt.datetime.now().isoformat(timespec="seconds"),

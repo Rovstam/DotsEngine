@@ -1,6 +1,7 @@
 """Main window, settings dialog, model selector, and background loader."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import asdict
 import json
 import logging
@@ -151,6 +152,73 @@ def save_settings(settings: dict) -> None:
 def _fmt_time(frames: int, sr: int) -> str:
     seconds = int(frames / sr) if sr else 0
     return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+
+def _stem_ancestors(stem_name: str) -> list[str]:
+    """Return [stem_name, parent, ...] by peeling known suffixes from config._STEM_SUFFIX_LABELS."""
+    chain = [stem_name]
+    cur = stem_name
+    while True:
+        matched = False
+        for suffix, _label in config._STEM_SUFFIX_LABELS:
+            if cur.endswith(suffix) and len(cur) > len(suffix):
+                cur = cur[: -len(suffix)]
+                chain.append(cur)
+                matched = True
+                break
+        if not matched:
+            break
+    return chain
+
+
+def _map_stem_states(
+    prev_stems: Sequence[str],
+    prev_mute: Sequence[bool],
+    prev_solo: Sequence[bool],
+    new_stems: Sequence[str],
+) -> tuple[list[bool], list[bool]]:
+    """Map mute/solo states across stem layout changes (exact, parent->child, child->parent)."""
+    prev_map: dict[str, tuple[bool, bool]] = {}
+    prev_ancestors: list[tuple[str, set[str]]] = []
+    for i, s in enumerate(prev_stems):
+        m = bool(prev_mute[i]) if i < len(prev_mute) else False
+        so = bool(prev_solo[i]) if i < len(prev_solo) else False
+        prev_map[s] = (m, so)
+        prev_ancestors.append((s, set(_stem_ancestors(s)[1:])))
+
+    out_mute: list[bool] = []
+    out_solo: list[bool] = []
+    for stem in new_stems:
+        if stem in prev_map:
+            m, so = prev_map[stem]
+            out_mute.append(m)
+            out_solo.append(so)
+            continue
+
+        matched_anc = None
+        for anc in _stem_ancestors(stem)[1:]:
+            if anc in prev_map:
+                matched_anc = prev_map[anc]
+                break
+        if matched_anc is not None:
+            out_mute.append(matched_anc[0])
+            out_solo.append(matched_anc[1])
+            continue
+
+        desc_states = [
+            prev_map[s]
+            for s, ancs in prev_ancestors
+            if stem in ancs
+        ]
+        if desc_states:
+            out_mute.append(all(m for m, _so in desc_states))
+            out_solo.append(any(so for _m, so in desc_states))
+            continue
+
+        out_mute.append(False)
+        out_solo.append(False)
+
+    return out_mute, out_solo
 
 
 class LoadThread(QThread):
@@ -321,6 +389,9 @@ class SettingsDialog(QDialog):
         gq_idx = self.graphics_quality.findData(gq_key)
         self.graphics_quality.setCurrentIndex(gq_idx if gq_idx >= 0 else 0)
         self.overlap = QComboBox()
+        self.overlap.setToolTip(
+            "Applies to DeFormer models only. Demucs ONNX always uses a fixed 0.25 overlap."
+        )
         for val, label in config.SCAN_OVERLAP_CHOICES:
             self.overlap.addItem(label, val)
         target_overlap = float(settings.get("deformer_overlap", config.SCAN_OVERLAP))
@@ -691,7 +762,9 @@ class MainWindow(QMainWindow):
             self._start_model_combo.blockSignals(False)
         if hasattr(self, "_start_dynamic_check"):
             self._start_dynamic_check.blockSignals(True)
-            self._start_dynamic_check.setChecked(bool(self.dynamic_check.isChecked()))
+            self._start_dynamic_check.setChecked(
+                bool(self.settings.get("dynamic_stems", config.DYNAMIC_STEMS_DEFAULT))
+            )
             self._start_dynamic_check.blockSignals(False)
         if hasattr(self, "_start_quality_combo"):
             self._start_quality_combo.blockSignals(True)
@@ -712,6 +785,12 @@ class MainWindow(QMainWindow):
         enabled = bool(enabled)
         if bool(self.dynamic_check.isChecked()) != enabled:
             self.dynamic_check.setChecked(enabled)
+        elif bool(self.settings.get("dynamic_stems", config.DYNAMIC_STEMS_DEFAULT)) != enabled:
+            self.settings["dynamic_stems"] = enabled
+            try:
+                save_settings(self.settings)
+            except OSError:
+                log.exception("could not save dynamic stems setting")
 
     def _on_start_quality_changed(self, _index: int) -> None:
         quality = str(self._start_quality_combo.currentData() or config.GRAPHICS_QUALITY_DEFAULT)
@@ -1058,6 +1137,9 @@ class MainWindow(QMainWindow):
             raw_exts = [e for e in self._stage2_extractions if e.base_mode == "raw"]
             dyn_exts = [e for e in self._stage2_extractions if e.base_mode == "dynamic"]
             if self.settings.get("dynamic_stems", False) and (not raw_exts or dyn_exts):
+                self.dynamic_check.blockSignals(True)
+                self.dynamic_check.setChecked(True)
+                self.dynamic_check.blockSignals(False)
                 self._set_song(data, preserve_transport=False, defer_project_state=True)
                 self._busy = True
                 self._sync_model_controls()
@@ -1174,11 +1256,6 @@ class MainWindow(QMainWindow):
             self.dynamic_check.blockSignals(True)
             self.dynamic_check.setChecked(False)
             self.dynamic_check.blockSignals(False)
-            self.settings["dynamic_stems"] = False
-            try:
-                save_settings(self.settings)
-            except OSError:
-                log.exception("could not save dynamic stems setting")
             self._sync_model_controls()
             if self._pending_project_state is not None:
                 pending = self._pending_project_state
@@ -1186,7 +1263,7 @@ class MainWindow(QMainWindow):
                 self._apply_project_state(pending)
                 if self._current_project is not None:
                     self.save_current_project(silent=True)
-            self.status.showMessage("Dynamic stems analysis cancelled; showing raw stems.")
+            self.status.showMessage("Dynamic stems analysis cancelled for this song; showing raw stems.")
         elif kind == "ok":
             if (
                 self._raw_song is None
@@ -1196,7 +1273,7 @@ class MainWindow(QMainWindow):
                 self._sync_model_controls()
                 return
             self._dynamic_result = data
-            if self.settings.get("dynamic_stems", False):
+            if self.dynamic_check.isChecked():
                 display_song, has_s2 = self._apply_stage2_for_mode(data.song, "dynamic")
                 self._set_song(display_song, preserve_transport=preserve_transport, is_derived=has_s2)
                 self._sync_model_controls()
@@ -1258,11 +1335,29 @@ class MainWindow(QMainWindow):
                 self._active_cue_idx = -1
                 if self._llm_dialog is not None:
                     self._llm_dialog.set_cue_count(0)
+        prev_stems = None
+        prev_mute = None
+        prev_solo = None
+        if preserve_transport and self.song is not None and self.song.sha == song.sha:
+            prev_stems = list(self.song.stems)
+            prev_mute = list(self._mute)
+            prev_solo = list(self._solo)
         self.song = song
         if hasattr(self, "start_screen"):
             self.start_screen.set_has_active_workspace(True)
         self.show_workspace()
         self._rebuild_stem_controls(song.stems)
+        if prev_stems is not None:
+            mapped_mute, mapped_solo = _map_stem_states(prev_stems, prev_mute, prev_solo, song.stems)
+            for i, (m_val, s_val) in enumerate(zip(mapped_mute, mapped_solo)):
+                self._mute[i] = m_val
+                self._solo[i] = s_val
+                self._mute_btns[i].blockSignals(True)
+                self._mute_btns[i].setChecked(m_val)
+                self._mute_btns[i].blockSignals(False)
+                self._solo_btns[i].blockSignals(True)
+                self._solo_btns[i].setChecked(s_val)
+                self._solo_btns[i].blockSignals(False)
         self._audio_endpoint_id = None
         self._audio_retries = 0
         self._audio_retry_at = 0.0
@@ -1663,7 +1758,7 @@ class MainWindow(QMainWindow):
             "dynamic"
             if (
                 self._dynamic_result is not None
-                and self.settings.get("dynamic_stems", False)
+                and self.dynamic_check.isChecked()
             )
             else "raw"
         )
@@ -1786,7 +1881,7 @@ class MainWindow(QMainWindow):
             "dynamic"
             if (
                 self._dynamic_result is not None
-                and self.settings.get("dynamic_stems", False)
+                and self.dynamic_check.isChecked()
             )
             else "raw"
         )
@@ -1935,7 +2030,7 @@ class MainWindow(QMainWindow):
             if (
                 base_mode == "dynamic"
                 and self._dynamic_result is not None
-                and self.settings.get("dynamic_stems", False)
+                and self.dynamic_check.isChecked()
             )
             else self._raw_song
         )
@@ -2028,7 +2123,7 @@ class MainWindow(QMainWindow):
             if (
                 ext.base_mode == "dynamic"
                 and self._dynamic_result is not None
-                and self.settings.get("dynamic_stems", False)
+                and self.dynamic_check.isChecked()
             )
             else self._raw_song
         )

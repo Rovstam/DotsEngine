@@ -238,6 +238,32 @@ class TestScan(unittest.TestCase):
                 self.assertEqual(saved_meta["stems"], list(expected_stems))
                 self.assertIn("providers", saved_meta)
                 self.assertEqual(saved_meta["threads"], config.SCAN_THREADS)
+                self.assertEqual(saved_meta["overlap"], 0.25)
+
+    def test_demucs_reports_fixed_overlap_metadata(self):
+        for requested in (0.5, 0.0):
+            with self.subTest(requested_overlap=requested):
+                captured = {}
+                ort_mod, demucs_mod, dinf_mod, _orig_ms = _make_fake_demucs_modules(captured)
+                temp_dir = self.root / f".tmp-demucs-ov-{requested}"
+                with mock.patch.dict(
+                    sys.modules,
+                    {
+                        "onnxruntime": ort_mod,
+                        "demucs_onnx": demucs_mod,
+                        "demucs_onnx.inference": dinf_mod,
+                    },
+                ):
+                    meta = scan.separate_file(
+                        self.audio_path,
+                        temp_dir,
+                        "c" * 64,
+                        model_name="htdemucs_6s",
+                        overlap=requested,
+                    )
+                self.assertEqual(meta["overlap"], 0.25)
+                saved = json.loads((temp_dir / config.META_FILE).read_text(encoding="utf-8"))
+                self.assertEqual(saved["overlap"], 0.25)
 
     def test_demucs_restores_make_session_on_exception(self):
         captured = {}
