@@ -93,49 +93,49 @@ class TestPlayer(unittest.TestCase):
                 stems = [np.full((frames, 2), 0.15, dtype=np.float32) for _ in range(n_stems)]
                 with mock.patch.object(player.sd, "OutputStream", _FakeOutputStream):
                     p = player.Player(stems, 1000)
-                self.addCleanup(p.close)
+                    self.addCleanup(p.close)
 
-                self.assertEqual(p.num_stems, n_stems)
-                with self.assertRaises(ValueError):
-                    p.set_gains([1.0] * (n_stems - 1))
+                    self.assertEqual(p.num_stems, n_stems)
+                    with self.assertRaises(ValueError):
+                        p.set_gains([1.0] * (n_stems - 1))
 
-                p.set_volume(1.0)
-                p.play()
+                    p.set_volume(1.0)
+                    p.play()
 
-                # Summing & clamping to +/-1.0 (12 * 0.15 = 1.8 -> clamped to 1.0)
-                out = np.zeros((100, 2), dtype=np.float32)
-                p._callback(out, 100, None, 0)
-                expected = min(1.0, n_stems * 0.15)
-                np.testing.assert_allclose(out, expected, atol=1e-5)
+                    # Summing & clamping to +/-1.0 (12 * 0.15 = 1.8 -> clamped to 1.0)
+                    out = np.zeros((100, 2), dtype=np.float32)
+                    p._callback(out, 100, None, 0)
+                    expected = min(1.0, n_stems * 0.15)
+                    np.testing.assert_allclose(out, expected, atol=1e-5)
 
-                # Mute/solo gain ramp while playing (exercises stereo broadcast (n, 2))
-                gains = [1.0] + [0.0] * (n_stems - 1)
-                p.set_gains(gains)
-                out2 = np.zeros((20, 2), dtype=np.float32)
-                p._callback(out2, 20, None, 0)
-                # After ramp completes (8 samples at 1000 Hz), only stem 0 contributes
-                np.testing.assert_allclose(out2[10:], 0.15, atol=1e-5)
+                    # Mute/solo gain ramp while playing (exercises stereo broadcast (n, 2))
+                    gains = [1.0] + [0.0] * (n_stems - 1)
+                    p.set_gains(gains)
+                    out2 = np.zeros((20, 2), dtype=np.float32)
+                    p._callback(out2, 20, None, 0)
+                    # After ramp completes (8 samples at 1000 Hz), only stem 0 contributes
+                    np.testing.assert_allclose(out2[10:], 0.15, atol=1e-5)
 
-                # Seek while playing applies on next callback
-                p.seek(50)
-                self.assertEqual(p.position(), 50)
-                out3 = np.zeros((160, 2), dtype=np.float32)
-                p._callback(out3, 160, None, 0)
-                self.assertFalse(p.playing)
-                self.assertTrue(p.consume_ended())
-                self.assertFalse(p.consume_ended())
+                    # Seek while playing applies on next callback
+                    p.seek(50)
+                    self.assertEqual(p.position(), 50)
+                    out3 = np.zeros((160, 2), dtype=np.float32)
+                    p._callback(out3, 160, None, 0)
+                    self.assertFalse(p.playing)
+                    self.assertTrue(p.consume_ended())
+                    self.assertFalse(p.consume_ended())
 
-                # Seek while paused applies immediately
-                p.seek(10)
-                self.assertEqual(p.position(), 10)
+                    # Seek while paused applies immediately
+                    p.seek(10)
+                    self.assertEqual(p.position(), 10)
 
-                # Volume scaling
-                p.set_volume(0.5)
-                p.set_gains([1.0] + [0.0] * (n_stems - 1))
-                p.play()
-                out4 = np.zeros((10, 2), dtype=np.float32)
-                p._callback(out4, 10, None, 0)
-                np.testing.assert_allclose(out4, 0.075, atol=1e-5)
+                    # Volume scaling
+                    p.set_volume(0.5)
+                    p.set_gains([1.0] + [0.0] * (n_stems - 1))
+                    p.play()
+                    out4 = np.zeros((10, 2), dtype=np.float32)
+                    p._callback(out4, 10, None, 0)
+                    np.testing.assert_allclose(out4, 0.075, atol=1e-5)
 
     def test_player_reopen_preserves_state(self):
         stems = [np.full((500, 2), 0.25, dtype=np.float32) for _ in range(4)]
@@ -144,11 +144,11 @@ class TestPlayer(unittest.TestCase):
             p = player.Player(stems, 1000)
             self.addCleanup(p.close)
 
-            old_stream = p._stream
             p.set_volume(0.6)
             p.set_gains([1.0, 0.0, 0.5, 1.0])
             p.seek(120)
             p.play()
+            old_stream = p._stream
 
             p.reopen(refresh=True)
 
@@ -214,90 +214,90 @@ class TestPlayer(unittest.TestCase):
         stem = np.repeat(ramp, 2, axis=1)
         with mock.patch.object(player.sd, "OutputStream", _FakeOutputStream):
             p = player.Player([stem], 1000)
-        self.addCleanup(p.close)
-        p.set_volume(1.0)
-        p.play()
+            self.addCleanup(p.close)
+            p.set_volume(1.0)
+            p.play()
 
-        target = 120
-        real_multiply = np.multiply
-        fired = {"done": False}
+            target = 120
+            real_multiply = np.multiply
+            fired = {"done": False}
 
-        def hook_multiply(*args, **kwargs):
-            if not fired["done"]:
-                fired["done"] = True
-                p.seek(target)
-            return real_multiply(*args, **kwargs)
+            def hook_multiply(*args, **kwargs):
+                if not fired["done"]:
+                    fired["done"] = True
+                    p.seek(target)
+                return real_multiply(*args, **kwargs)
 
-        out = np.zeros((50, 2), dtype=np.float32)
-        with mock.patch.object(player.np, "multiply", side_effect=hook_multiply):
-            p._callback(out, 50, None, 0)
+            out = np.zeros((50, 2), dtype=np.float32)
+            with mock.patch.object(player.np, "multiply", side_effect=hook_multiply):
+                p._callback(out, 50, None, 0)
 
-        self.assertTrue(fired["done"])
-        self.assertEqual(p._pos, target)
-        self.assertTrue(p.playing)
-        self.assertEqual(p.position(), target)
+            self.assertTrue(fired["done"])
+            self.assertEqual(p._pos, target)
+            self.assertTrue(p.playing)
+            self.assertEqual(p.position(), target)
 
-        out2 = np.zeros((10, 2), dtype=np.float32)
-        p._callback(out2, 10, None, 0)
-        np.testing.assert_allclose(out2[:, 0], stem[target:target + 10, 0], atol=1e-6)
-        self.assertEqual(p._pos, target + 10)
+            out2 = np.zeros((10, 2), dtype=np.float32)
+            p._callback(out2, 10, None, 0)
+            np.testing.assert_allclose(out2[:, 0], stem[target:target + 10, 0], atol=1e-6)
+            self.assertEqual(p._pos, target + 10)
 
     def test_mid_callback_pause_and_seek_does_not_overwrite_pos(self):
         stems = [np.full((200, 2), 0.25, dtype=np.float32)]
         with mock.patch.object(player.sd, "OutputStream", _FakeOutputStream):
             p = player.Player(stems, 1000)
-        self.addCleanup(p.close)
-        p.set_volume(1.0)
-        p.play()
+            self.addCleanup(p.close)
+            p.set_volume(1.0)
+            p.play()
 
-        target = 80
-        real_multiply = np.multiply
-        fired = {"done": False}
+            target = 80
+            real_multiply = np.multiply
+            fired = {"done": False}
 
-        def hook_multiply(*args, **kwargs):
-            if not fired["done"]:
-                fired["done"] = True
-                p.pause()
-                p.seek(target)
-            return real_multiply(*args, **kwargs)
+            def hook_multiply(*args, **kwargs):
+                if not fired["done"]:
+                    fired["done"] = True
+                    p.pause()
+                    p.seek(target)
+                return real_multiply(*args, **kwargs)
 
-        out = np.zeros((50, 2), dtype=np.float32)
-        with mock.patch.object(player.np, "multiply", side_effect=hook_multiply):
-            p._callback(out, 50, None, 0)
+            out = np.zeros((50, 2), dtype=np.float32)
+            with mock.patch.object(player.np, "multiply", side_effect=hook_multiply):
+                p._callback(out, 50, None, 0)
 
-        self.assertTrue(fired["done"])
-        self.assertFalse(p.playing)
-        self.assertEqual(p._pos, target)
-        self.assertEqual(p.position(), target)
+            self.assertTrue(fired["done"])
+            self.assertFalse(p.playing)
+            self.assertEqual(p._pos, target)
+            self.assertEqual(p.position(), target)
 
     def test_mid_callback_seek_during_final_block_stays_playing(self):
         stems = [np.full((100, 2), 0.25, dtype=np.float32)]
         with mock.patch.object(player.sd, "OutputStream", _FakeOutputStream):
             p = player.Player(stems, 1000)
-        self.addCleanup(p.close)
-        p.set_volume(1.0)
-        p.seek(60)
-        p.play()
+            self.addCleanup(p.close)
+            p.set_volume(1.0)
+            p.seek(60)
+            p.play()
 
-        target = 10
-        real_multiply = np.multiply
-        fired = {"done": False}
+            target = 10
+            real_multiply = np.multiply
+            fired = {"done": False}
 
-        def hook_multiply(*args, **kwargs):
-            if not fired["done"]:
-                fired["done"] = True
-                p.seek(target)
-            return real_multiply(*args, **kwargs)
+            def hook_multiply(*args, **kwargs):
+                if not fired["done"]:
+                    fired["done"] = True
+                    p.seek(target)
+                return real_multiply(*args, **kwargs)
 
-        # This block reaches end=100 >= _n=100, but mid-callback seek should keep playing.
-        out = np.zeros((60, 2), dtype=np.float32)
-        with mock.patch.object(player.np, "multiply", side_effect=hook_multiply):
-            p._callback(out, 60, None, 0)
+            # This block reaches end=100 >= _n=100, but mid-callback seek should keep playing.
+            out = np.zeros((60, 2), dtype=np.float32)
+            with mock.patch.object(player.np, "multiply", side_effect=hook_multiply):
+                p._callback(out, 60, None, 0)
 
-        self.assertTrue(fired["done"])
-        self.assertTrue(p.playing)
-        self.assertFalse(p.consume_ended())
-        self.assertEqual(p._pos, target)
+            self.assertTrue(fired["done"])
+            self.assertTrue(p.playing)
+            self.assertFalse(p.consume_ended())
+            self.assertEqual(p._pos, target)
 
     def test_rapid_consecutive_seeks_while_playing(self):
         frames = 200
@@ -305,19 +305,74 @@ class TestPlayer(unittest.TestCase):
         stem = np.repeat(ramp, 2, axis=1)
         with mock.patch.object(player.sd, "OutputStream", _FakeOutputStream):
             p = player.Player([stem], 1000)
-        self.addCleanup(p.close)
-        p.set_volume(1.0)
-        p.play()
+            self.addCleanup(p.close)
+            p.set_volume(1.0)
+            p.play()
 
-        p.seek(40)
-        p.seek(130)
-        self.assertEqual(p._pos, 130)
-        self.assertEqual(p.position(), 130)
+            p.seek(40)
+            p.seek(130)
+            self.assertEqual(p._pos, 130)
+            self.assertEqual(p.position(), 130)
 
-        out = np.zeros((10, 2), dtype=np.float32)
-        p._callback(out, 10, None, 0)
-        np.testing.assert_allclose(out[:, 0], stem[130:140, 0], atol=1e-6)
-        self.assertEqual(p._pos, 140)
+            out = np.zeros((10, 2), dtype=np.float32)
+            p._callback(out, 10, None, 0)
+            np.testing.assert_allclose(out[:, 0], stem[130:140, 0], atol=1e-6)
+            self.assertEqual(p._pos, 140)
+
+    def test_player_lazy_stream_lifecycle(self):
+        stems = [np.full((120, 2), 0.25, dtype=np.float32)]
+        with mock.patch.object(player.sd, "OutputStream", _FakeOutputStream):
+            p = player.Player(stems, 1000)
+            self.addCleanup(p.close)
+
+            self.assertIsNone(p._stream)
+            self.assertFalse(p.is_stream_active())
+            self.assertFalse(p.wants_audio)
+
+            p.play()
+            stream = p._stream
+            self.assertIsNotNone(stream)
+            self.assertTrue(p.is_stream_active())
+            self.assertTrue(p.wants_audio)
+
+            p.seek(60)
+            out = np.zeros((20, 2), dtype=np.float32)
+            p._callback(out, 20, None, 0)
+            # _pos is 80, latency is 10 frames -> heard position is 70
+            p.pause()
+            self.assertTrue(stream.aborted)
+            self.assertTrue(stream.closed)
+            self.assertIsNone(p._stream)
+            self.assertFalse(p.is_stream_active())
+            self.assertFalse(p.wants_audio)
+            self.assertEqual(p.position(), 70)
+
+            # Playing to the end closes the stream on consume_ended()
+            p.play()
+            end_stream = p._stream
+            self.assertIsNotNone(end_stream)
+            out_end = np.zeros((80, 2), dtype=np.float32)
+            p._callback(out_end, 80, None, 0)
+            self.assertFalse(p.playing)
+            self.assertTrue(p.consume_ended())
+            self.assertTrue(end_stream.aborted)
+            self.assertTrue(end_stream.closed)
+            self.assertIsNone(p._stream)
+            self.assertFalse(p.is_stream_active())
+
+    def test_player_reopen_while_paused_does_not_open_stream(self):
+        stems = [np.full((200, 2), 0.25, dtype=np.float32)]
+        with mock.patch.object(player.sd, "OutputStream", side_effect=_FakeOutputStream) as mock_stream:
+            p = player.Player(stems, 1000)
+            self.addCleanup(p.close)
+
+            p.seek(40)
+            p.reopen(refresh=True)
+            self.assertIsNone(p._stream)
+            self.assertFalse(p.is_stream_active())
+            self.assertFalse(p.playing)
+            self.assertEqual(p.position(), 40)
+            mock_stream.assert_not_called()
 
 
 class TestScope(unittest.TestCase):
@@ -557,6 +612,8 @@ class TestOffscreenUI(unittest.TestCase):
         self.addCleanup(window.close)
 
         fake_player = mock.Mock()
+        fake_player.playing = True
+        fake_player.wants_audio = True
         fake_player.is_stream_active.return_value = True
         fake_player.position.return_value = 0
         fake_player.consume_ended.return_value = False
@@ -571,6 +628,70 @@ class TestOffscreenUI(unittest.TestCase):
         fake_player.reopen.assert_called_once_with(refresh=True)
         self.assertEqual(window._audio_endpoint_id, "bluetooth-id")
         self.assertIn("switched", window.status.currentMessage().lower())
+
+    def test_main_window_idle_does_not_poll_or_reopen_audio(self):
+        window = ui.MainWindow()
+        self.addCleanup(window.close)
+
+        fake_player = mock.Mock()
+        fake_player.playing = False
+        fake_player.wants_audio = False
+        window.song = mock.Mock()
+        window.player = fake_player
+        window._audio_endpoint_id = "speakers-id"
+        window._last_device_check = 0.0
+        window._audio_retry_at = 0.5
+        window._audio_retries = 2
+
+        with mock.patch.object(ui, "default_output_endpoint_id") as mock_endpoint:
+            window._check_audio_device(config.AUDIO_DEVICE_POLL_S + 1.0)
+
+        mock_endpoint.assert_not_called()
+        fake_player.reopen.assert_not_called()
+        fake_player.release_if_idle.assert_called_once_with()
+        self.assertEqual(window._audio_retry_at, 0.0)
+        self.assertEqual(window._audio_retries, 0)
+
+    def test_main_window_set_song_lazy_open_and_toggle_play(self):
+        sr = 8000
+        stems = config.DEMUCS_6_STEMS
+        stereo = [np.zeros((80, 2), dtype=np.float32) for _ in stems]
+        mono = [np.zeros((80,), dtype=np.float32) for _ in stems]
+        song = cache.Song(
+            sha="c" * 64,
+            path="lazy_song.wav",
+            title="Lazy Song",
+            duration=0.01,
+            sr=sr,
+            stereo=stereo,
+            mono=mono,
+            model="htdemucs_6s",
+            stems=stems,
+        )
+
+        with (
+            mock.patch.object(player.sd, "OutputStream", _FakeOutputStream),
+            mock.patch.object(ui, "default_output_endpoint_id", return_value="spk-1"),
+        ):
+            window = ui.MainWindow()
+            self.addCleanup(window.close)
+            window._set_song(song)
+
+            self.assertIsNotNone(window.player)
+            self.assertIsNone(window.player._stream)
+            self.assertFalse(window.player.is_stream_active())
+
+            window.toggle_play()
+            stream = window.player._stream
+            self.assertTrue(window.player.playing)
+            self.assertIsNotNone(stream)
+            self.assertTrue(window.player.is_stream_active())
+
+            window.toggle_play()
+            self.assertFalse(window.player.playing)
+            self.assertIsNone(window.player._stream)
+            self.assertTrue(stream.aborted)
+            self.assertTrue(stream.closed)
 
     def test_main_window_rescan_button_and_confirmation(self):
         src_file = Path(self._tmp.name) / "real_song.wav"

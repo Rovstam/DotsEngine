@@ -7,11 +7,40 @@ import os
 import threading
 
 import numpy as np
-import sounddevice as sd
 
 import config
 
 log = logging.getLogger("dotsengine.player")
+
+
+class _LazySoundDevice:
+    """Lazy proxy for sounddevice so importing player does not call Pa_Initialize()."""
+
+    def __init__(self) -> None:
+        self._mod = None
+        self._lock = threading.Lock()
+
+    def is_loaded(self) -> bool:
+        return self._mod is not None
+
+    def _load(self):
+        mod = self._mod
+        if mod is None:
+            with self._lock:
+                if self._mod is None:
+                    import sounddevice as _sd
+                    self._mod = _sd
+                mod = self._mod
+        return mod
+
+    def __getattr__(self, name: str):
+        return getattr(self._load(), name)
+
+
+sd = _LazySoundDevice()
+
+_backend_lock = threading.RLock()
+_backend_refs = 0
 
 
 class _GUID(ctypes.Structure):
@@ -139,13 +168,59 @@ def default_output_endpoint_id() -> str | None:
                 pass
 
 
+def _terminate_portaudio_locked(sd_mod=None) -> None:
+    mod = sd_mod if sd_mod is not None else (sd._load() if sd.is_loaded() else None)
+    if mod is None:
+        return
+    if isinstance(getattr(mod, "_initialized", None), int) and callable(getattr(mod, "_terminate", None)):
+        while getattr(mod, "_initialized", 0) > 0:
+            mod._terminate()
+
+
+def _initialize_portaudio_locked(sd_mod=None) -> None:
+    mod = sd_mod if sd_mod is not None else sd._load()
+    if (
+        isinstance(getattr(mod, "_initialized", None), int)
+        and getattr(mod, "_initialized", 1) <= 0
+        and callable(getattr(mod, "_initialize", None))
+    ):
+        mod._initialize()
+
+
+def acquire_audio_backend(sd_mod=None) -> None:
+    """Initialize PortAudio if needed and increment the active stream reference count."""
+    global _backend_refs
+    with _backend_lock:
+        _initialize_portaudio_locked(sd_mod)
+        _backend_refs += 1
+
+
+def release_audio_backend(sd_mod=None) -> None:
+    """Decrement the active stream reference count and terminate PortAudio when idle."""
+    global _backend_refs
+    with _backend_lock:
+        _backend_refs = max(0, _backend_refs - 1)
+        if _backend_refs == 0:
+            try:
+                _terminate_portaudio_locked(sd_mod)
+            except Exception as exc:
+                log.warning("portaudio terminate failed: %s", exc)
+
+
 def refresh_audio_backend() -> None:
     """Reinitialize PortAudio so it picks up Windows device changes."""
-    terminate = getattr(sd, "_terminate", None)
-    initialize = getattr(sd, "_initialize", None)
-    if callable(terminate) and callable(initialize):
-        terminate()
-        initialize()
+    with _backend_lock:
+        mod = sd._load()
+        terminate = getattr(mod, "_terminate", None)
+        initialize = getattr(mod, "_initialize", None)
+        if callable(terminate) and callable(initialize):
+            if isinstance(getattr(mod, "_initialized", None), int):
+                while getattr(mod, "_initialized", 0) > 0:
+                    terminate()
+                initialize()
+            else:
+                terminate()
+                initialize()
 
 
 def _ramp(buf: np.ndarray, current: float, target: float, sr: int) -> float:
@@ -185,21 +260,62 @@ class Player:
         self._tmp = np.zeros((config.AUDIO_BLOCKSIZE, 2), np.float32)
         self.underflows = 0
         self._stream = None
-        self._open_stream()
+        self._backend_held = False
+
+    @property
+    def wants_audio(self) -> bool:
+        with self._lock:
+            return bool(self._playing or self._resume_after_reopen)
 
     def _open_stream(self) -> None:
-        self._stream = sd.OutputStream(
-            samplerate=self.sr,
-            blocksize=config.AUDIO_BLOCKSIZE,
-            channels=2,
-            dtype="float32",
-            latency=config.AUDIO_LATENCY,
-            device=self.device,
-            callback=self._callback,
-        )
-        self._stream.start()
+        acquire_audio_backend()
+        stream = None
+        try:
+            stream = sd.OutputStream(
+                samplerate=self.sr,
+                blocksize=config.AUDIO_BLOCKSIZE,
+                channels=2,
+                dtype="float32",
+                latency=config.AUDIO_LATENCY,
+                device=self.device,
+                callback=self._callback,
+            )
+            stream.start()
+        except Exception:
+            if stream is not None:
+                try:
+                    stream.abort()
+                except Exception:
+                    pass
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+            release_audio_backend()
+            raise
+        with self._lock:
+            self._stream = stream
+            self._backend_held = True
         log.info("audio output opened: %d Hz, %d stems, latency %.1f ms",
-                 self.sr, len(self._stems), self._stream.latency * 1000)
+                 self.sr, len(self._stems), stream.latency * 1000)
+
+    def _close_stream(self) -> None:
+        with self._lock:
+            stream = self._stream
+            self._stream = None
+            held = self._backend_held
+            self._backend_held = False
+        if stream is not None:
+            try:
+                stream.abort()
+            except Exception:
+                pass
+            try:
+                stream.close()
+            except Exception:
+                pass
+        if held:
+            release_audio_backend()
 
     @property
     def num_stems(self) -> int:
@@ -288,27 +404,42 @@ class Player:
                 self._seek_gen += 1
             self._seek_pending = False
             self._ended = False
+            self._resume_after_reopen = False
+            self._gain_cur = list(self._gains)
+            stream = self._stream
+        need_open = stream is None or not self.is_stream_active()
+        if not need_open:
+            with self._lock:
+                self._playing = True
+            return
+        if stream is not None:
+            self._close_stream()
+        try:
+            self._open_stream()
+        except Exception:
+            with self._lock:
+                self._playing = False
+            raise
+        with self._lock:
             self._playing = True
 
     def pause(self) -> None:
+        pos = self.position()
         with self._lock:
+            if self._playing and not self._seek_pending:
+                self._pos = pos
+                self._seek_gen += 1
             self._playing = False
             self._seek_pending = False
             self._resume_after_reopen = False
+            self._gain_cur = list(self._gains)
+        self._close_stream()
 
     def toggle(self) -> None:
-        with self._lock:
-            if self._playing:
-                self._playing = False
-                self._seek_pending = False
-                self._resume_after_reopen = False
-            else:
-                if self._pos >= self._n:
-                    self._pos = 0
-                    self._seek_gen += 1
-                self._seek_pending = False
-                self._ended = False
-                self._playing = True
+        if self.playing:
+            self.pause()
+        else:
+            self.play()
 
     def seek(self, frame: int) -> None:
         target = max(0, min(int(frame), self._n))
@@ -338,7 +469,20 @@ class Player:
         with self._lock:
             ended = self._ended
             self._ended = False
-            return ended
+            should_close = ended and not self._playing and self._stream is not None
+        if should_close:
+            self._close_stream()
+        return ended
+
+    def release_if_idle(self) -> None:
+        with self._lock:
+            should_close = (
+                not self._playing
+                and not self._resume_after_reopen
+                and self._stream is not None
+            )
+        if should_close:
+            self._close_stream()
 
     def set_gains(self, gains) -> None:
         values = [float(g) for g in gains]
@@ -357,18 +501,7 @@ class Player:
         with self._lock:
             self._playing = False
             self._seek_pending = False
-            stream = self._stream
-            self._stream = None
-        if stream is None:
-            return
-        try:
-            stream.abort()
-        except Exception:
-            pass
-        try:
-            stream.close()
-        except Exception:
-            pass
+        self._close_stream()
 
     def reopen(self, device=None, refresh: bool = True) -> None:
         pos = self.position()
@@ -386,10 +519,16 @@ class Player:
             self._gains = list(gains)
             self._gain_cur = list(gains)
             self._ended = False
-        if refresh:
-            refresh_audio_backend()
         if device is not None:
             self.device = device
+        if not was_playing:
+            if refresh and sd.is_loaded():
+                with _backend_lock:
+                    if _backend_refs == 0:
+                        _terminate_portaudio_locked()
+            return
+        if refresh:
+            refresh_audio_backend()
         self._open_stream()
         with self._lock:
             self._playing = self._resume_after_reopen

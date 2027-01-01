@@ -396,7 +396,7 @@ class MainWindow(QMainWindow):
         self._mute_btns: list[QPushButton] = []
         self._solo_btns: list[QPushButton] = []
         self._last_tick = time.perf_counter()
-        self._audio_endpoint_id = default_output_endpoint_id()
+        self._audio_endpoint_id = None
         self._last_device_check = time.perf_counter()
         self._audio_retry_at = 0.0
         self._audio_retries = 0
@@ -1263,21 +1263,15 @@ class MainWindow(QMainWindow):
             self.start_screen.set_has_active_workspace(True)
         self.show_workspace()
         self._rebuild_stem_controls(song.stems)
-        self._audio_endpoint_id = default_output_endpoint_id()
+        self._audio_endpoint_id = None
         self._audio_retries = 0
         self._audio_retry_at = 0.0
         try:
             self.player = Player(song.stereo, song.sr)
             self.player.set_volume(self.volume.value() / 100.0)
-        except Exception:
-            try:
-                refresh_audio_backend()
-                self.player = Player(song.stereo, song.sr)
-                self.player.set_volume(self.volume.value() / 100.0)
-                self._audio_endpoint_id = default_output_endpoint_id()
-            except Exception as exc:
-                log.exception("audio output failed")
-                self.status.showMessage(f"Audio output failed: {exc}")
+        except Exception as exc:
+            log.exception("audio output failed")
+            self.status.showMessage(f"Audio output failed: {exc}")
         self.scope.set_song(
             [config.stem_label(s) for s in song.stems],
             song.mono,
@@ -1307,7 +1301,7 @@ class MainWindow(QMainWindow):
             target_pos = min(max(0, prev_pos), self.player.length)
             self.player.seek(target_pos)
             if was_playing:
-                self.player.play()
+                self._start_player_playback()
             self._refresh_transport(target_pos)
         else:
             self.seek.setValue(0)
@@ -1423,6 +1417,33 @@ class MainWindow(QMainWindow):
 
     # ----- audio output device hot-switching -----------------------------
 
+    def _player_wants_audio(self) -> bool:
+        if self.player is None:
+            return False
+        wants = getattr(self.player, "wants_audio", None)
+        if isinstance(wants, bool):
+            return wants
+        return bool(self.player.playing)
+
+    def _start_player_playback(self) -> bool:
+        if self.player is None:
+            return False
+        try:
+            self.player.play()
+        except Exception:
+            try:
+                refresh_audio_backend()
+                self.player.play()
+            except Exception as exc:
+                log.warning("audio output failed: %s", exc)
+                self.status.showMessage(f"Audio output failed: {exc}")
+                return False
+        self._audio_retries = 0
+        self._audio_retry_at = 0.0
+        self._audio_endpoint_id = default_output_endpoint_id()
+        self._last_device_check = time.perf_counter()
+        return True
+
     def _reopen_audio(self, reason: str = "Audio output switched to new default device.") -> bool:
         if self.song is None:
             return False
@@ -1442,6 +1463,9 @@ class MainWindow(QMainWindow):
                 self._audio_retry_at = time.perf_counter() + 1.5
                 self.status.showMessage("Audio output switching — retrying...")
             else:
+                if self.player is not None:
+                    self.player.pause()
+                    self._refresh_transport(self.player.position())
                 self.status.showMessage(f"Audio output failed: {exc}")
             return False
         self._audio_retries = 0
@@ -1451,7 +1475,14 @@ class MainWindow(QMainWindow):
         return True
 
     def _check_audio_device(self, now: float) -> None:
-        if self.song is None:
+        if self.song is None or self.player is None:
+            return
+        if not self._player_wants_audio():
+            self._audio_retry_at = 0.0
+            self._audio_retries = 0
+            release = getattr(self.player, "release_if_idle", None)
+            if callable(release):
+                release()
             return
         if self._audio_retry_at > 0.0 and now >= self._audio_retry_at:
             self._audio_retry_at = 0.0
@@ -2103,7 +2134,14 @@ class MainWindow(QMainWindow):
     def toggle_play(self):
         if self.player is None:
             if self.song is not None:
-                if not self._reopen_audio("Audio output connected."):
+                try:
+                    self.player = Player(self.song.stereo, self.song.sr)
+                    self.player.set_volume(self.volume.value() / 100.0)
+                    self._apply_gains()
+                    self.play_btn.setEnabled(True)
+                except Exception as exc:
+                    log.exception("audio output failed")
+                    self.status.showMessage(f"Audio output failed: {exc}")
                     return
             else:
                 if self._busy or self.job is not None:
@@ -2111,7 +2149,14 @@ class MainWindow(QMainWindow):
                 else:
                     self.status.showMessage("Open a song first.")
                 return
-        self.player.toggle()
+        if self.player.playing:
+            self.player.pause()
+            self._audio_retries = 0
+            self._audio_retry_at = 0.0
+        else:
+            if not self._start_player_playback():
+                self._refresh_transport(self.player.position())
+                return
         self._refresh_transport(self.player.position())
 
     def _seek_slider(self, value):

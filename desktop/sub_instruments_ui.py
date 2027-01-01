@@ -119,6 +119,8 @@ class PreviewAudioPlayer(QObject):
         super().__init__(parent)
         self._lock = threading.Lock()
         self._stream = None
+        self._backend_held = False
+        self._sd_mod = None
         self._buffer: np.ndarray | None = None
         self._pos = 0
         self._finished = False
@@ -153,6 +155,12 @@ class PreviewAudioPlayer(QObject):
             log.warning("sounddevice unavailable for preview playback: %s", exc)
             return False
 
+        import player
+
+        player.acquire_audio_backend(sd)
+        self._backend_held = True
+        self._sd_mod = sd
+
         with self._lock:
             self._buffer = clip
             self._pos = 0
@@ -173,6 +181,7 @@ class PreviewAudioPlayer(QObject):
                     self._finished = True
                 self._pos = end
 
+        stream = None
         try:
             stream = sd.OutputStream(
                 samplerate=rate,
@@ -183,6 +192,18 @@ class PreviewAudioPlayer(QObject):
             stream.start()
         except Exception as exc:
             log.warning("could not open preview audio stream: %s", exc)
+            if stream is not None:
+                try:
+                    stream.abort()
+                except Exception:
+                    pass
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+            player.release_audio_backend(sd)
+            self._backend_held = False
+            self._sd_mod = None
             with self._lock:
                 self._buffer = None
                 self._pos = 0
@@ -216,6 +237,13 @@ class PreviewAudioPlayer(QObject):
                 stream.close()
             except Exception:
                 pass
+        if self._backend_held:
+            self._backend_held = False
+            sd_mod = self._sd_mod
+            self._sd_mod = None
+            import player
+
+            player.release_audio_backend(sd_mod)
         # Note: intentionally do not invoke cb on explicit stop().
         del cb
 
